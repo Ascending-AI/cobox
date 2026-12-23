@@ -934,7 +934,7 @@ def _print_status(value: dict[str, Any]) -> None:
             )
             limit = _format_bytes(store["qdrant_memory_limit_bytes"])
             print(f"Qdrant {store['name']}: {_format_bytes(used)} / {limit}")
-    print(f"slot-holding jobs {value.get('jobs_slot_holding', value.get('jobs_running', '?'))}")
+    print(f"active jobs       {value.get('jobs_slot_holding', value.get('jobs_running', '?'))}")
     print(f"serving jobs      {value.get('jobs_serving', '?')}")
     headroom = value.get("headroom")
     if isinstance(headroom, dict):
@@ -1362,13 +1362,17 @@ def _main(argv: Sequence[str] | None = None) -> int:
         except (OSError, RuntimeError, ValueError) as error:
             print(f"{cli_prog()}: {error}", file=sys.stderr)
             return 1
+        from cobox.core.install import doctor_next_after_install, no_update_timer_reason
+
         message = f"{', '.join(enabled[:-1])} and {enabled[-1]} installed and started"
         if not any(name.endswith("-update.timer") for name in enabled):
             if enabled[0] == "cobox.socket":
-                message += "; editable or noncanonical installs have no update timer"
+                message += f"; {no_update_timer_reason()}"
             else:
                 message += "; only the box daemon installs the update timer"
         print(message)
+        if next_line := doctor_next_after_install(enabled):
+            print(next_line)
         return 0
     if args.command == "init":
         from cobox.core.doctor import InitRefused, init_config, render_cow_image_plan

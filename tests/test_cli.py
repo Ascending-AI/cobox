@@ -921,8 +921,13 @@ def test_cli_status_and_jobs_show_serving_deployment(monkeypatch, capsys) -> Non
 
     assert cli.main(["status"]) == 0
     output = capsys.readouterr().out
-    assert "slot-holding jobs {'build': 0" in output
+    assert "active jobs       {'build': 0" in output
+    assert "slot-holding jobs" not in output
     assert "serving jobs      {'build': 1" in output
+    assert cli.main(["status", "--json"]) == 0
+    status_json = json.loads(capsys.readouterr().out)
+    assert "jobs_slot_holding" in status_json
+    assert "jobs_serving" in status_json
     assert cli.main(["jobs"]) == 0
     output = capsys.readouterr().out
     assert "ADMISSION" in output
@@ -1008,7 +1013,7 @@ def test_new_cli_prints_old_daemon_payload(monkeypatch, capsys) -> None:
 
     assert cli.main(["status"]) == 0
     output = capsys.readouterr().out
-    assert "slot-holding jobs {'build': 0" in output
+    assert "active jobs       {'build': 0" in output
     assert "serving jobs      ?" in output
     assert cli.main(["jobs"]) == 0
     assert "?" in capsys.readouterr().out

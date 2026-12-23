@@ -895,6 +895,81 @@ def install(*, allow_incompatible_migration: bool = False) -> list[str]:
     return enabled
 
 
+def no_update_timer_reason(config: Config | None = None) -> str:
+    """Explain why a default box daemon install did not enable `cobox-update.timer`."""
+    try:
+        cfg = config if config is not None else load_config()
+    except Exception:
+        cfg = None
+    if cfg is not None and cfg.update.mode == "off":
+        return '[update].mode is "off", so no update timer was installed'
+    try:
+        origin = installation_origin()
+    except RevisionUnavailable:
+        return "editable or noncanonical installs have no update timer"
+    if (
+        isinstance(origin, dict)
+        and not origin.get("subdirectory")
+        and origin.get("vcs_info", {}).get("vcs") == "git"
+        and cfg is not None
+        and not cfg.update.repository
+    ):
+        return (
+            "[update].repository is unset, so no update timer was installed "
+            "(set it in config.toml and rerun cobox install to enable updates)"
+        )
+    return "editable or noncanonical installs have no update timer"
+
+
+def doctor_next_after_install(
+    enabled: list[str],
+    *,
+    config: Config | None = None,
+    env_path: str | None = None,
+    home: Path | None = None,
+) -> str | None:
+    """Return the post-install `next:` hint when `~/.local/bin/cobox` was linked."""
+    if not enabled or enabled[0] != "cobox.socket":
+        return None
+    resolved_home = (home or Path.home()).expanduser()
+    launcher = resolved_home / ".local/bin/cobox"
+    if not (launcher.is_symlink() or launcher.exists()):
+        return None
+    try:
+        cfg = config if config is not None else load_config()
+    except Exception:
+        return None
+    expected_target = cfg.state_dir / "cobox"
+    try:
+        if launcher.resolve() != expected_target.resolve():
+            return None
+    except OSError:
+        return None
+    raw_path = os.environ.get("PATH", "") if env_path is None else env_path
+    prefix_bin = (Path(sys.prefix) / "bin").resolve()
+    filtered: list[str] = []
+    for entry in raw_path.split(os.pathsep):
+        if not entry:
+            continue
+        try:
+            if Path(entry).expanduser().resolve() == prefix_bin:
+                continue
+        except OSError:
+            pass
+        filtered.append(entry)
+    found = shutil.which("cobox", path=os.pathsep.join(filtered)) if filtered else None
+    if found is not None:
+        try:
+            if Path(found).resolve() == launcher.resolve():
+                return "next: cobox doctor"
+        except OSError:
+            pass
+    return (
+        "next: ~/.local/bin/cobox doctor "
+        '(add ~/.local/bin to PATH: export PATH="$HOME/.local/bin:$PATH")'
+    )
+
+
 def uninstall() -> None:
     config = load_config(create=False)
     lock_identity(config)
