@@ -269,8 +269,9 @@ def parser(prog: str | None = None) -> argparse.ArgumentParser:
         "run",
         help="submit a durable job",
         description=(
-            "Submit a durable job. Jobs do not inherit the caller's shell environment. "
-            "For caller-installed tools, pass --env PATH --env HOME "
+            "Submit a durable job. Jobs run with cobox's installed unit PATH. "
+            "Jobs do not inherit the caller's shell environment. "
+            "For shell-only tools, pass --env PATH --env HOME "
             "and enter the application's pinned environment inside the job."
         ),
     )
@@ -288,7 +289,10 @@ def parser(prog: str | None = None) -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="KEY[=VALUE]",
-        help="forward a caller variable or set an explicit value; repeat for more values",
+        help=(
+            "forward a caller variable or set an explicit value (overrides cobox's "
+            "installed PATH when KEY is PATH); repeat for more values"
+        ),
     )
     run.add_argument(
         "--demand",

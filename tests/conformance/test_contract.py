@@ -528,6 +528,54 @@ def test_cli_run_explicit_environment_contract(daemon_factory, forward):
             assert "caller-only-tool: not found" in result.stdout
 
 
+def test_cli_run_uses_daemon_baseline_path_and_allows_override(daemon_factory):
+    with daemon_factory(daemon_id="cfbp") as cobox:
+        daemon_tool = cobox.root / "bin/daemon-baseline-tool"
+        daemon_tool.write_text('#!/bin/sh\nprintf "from-daemon\\n"\n')
+        daemon_tool.chmod(0o755)
+        daemon_only = cobox.root / "bin/daemon-only-tool"
+        daemon_only.write_text('#!/bin/sh\nprintf "daemon-only\\n"\n')
+        daemon_only.chmod(0o755)
+
+        # (a) Without --env PATH, a tool on the daemon's PATH resolves and env_keys stays [].
+        baseline = cobox.cli("run", "--class", "other", "--", daemon_tool.name)
+        assert baseline.stdout == "from-daemon\n"
+        baseline_id = re.search(r"cobox job (\S+)", baseline.stderr)[1]
+        baseline_job = json.loads(cobox.cli("job", "show", baseline_id, "--json").stdout)
+        assert baseline_job["state"] == "succeeded"
+        assert baseline_job["env_keys"] == "[]"
+
+        # (b) Explicit --env PATH overrides the daemon's baseline PATH (EnvironmentFile > --setenv).
+        override_dir = cobox.root / "caller-override"
+        override_dir.mkdir()
+        override_tool = override_dir / daemon_tool.name
+        override_tool.write_text('#!/bin/sh\nprintf "from-caller\\n"\n')
+        override_tool.chmod(0o755)
+        override_path = f"{override_dir}:/usr/bin:/bin"
+
+        overridden = cobox.cli(
+            "run", "--class", "other", "--env", f"PATH={override_path}", "--", daemon_tool.name
+        )
+        assert overridden.stdout == "from-caller\n"
+        overridden_id = re.search(r"cobox job (\S+)", overridden.stderr)[1]
+        overridden_job = json.loads(cobox.cli("job", "show", overridden_id, "--json").stdout)
+        assert overridden_job["state"] == "succeeded"
+        assert json.loads(overridden_job["env_keys"]) == ["PATH"]
+
+        # Daemon-only tool is not visible when caller overrides PATH without the daemon's dir.
+        hidden = cobox.cli(
+            "run",
+            "--class",
+            "other",
+            "--env",
+            f"PATH={override_path}",
+            "--",
+            daemon_only.name,
+            code=127,
+        )
+        assert "daemon-only-tool: not found" in hidden.stdout
+
+
 @pytest.mark.parametrize("argument", ["argument with spaces", "long quoted argument " * 80])
 def test_cli_missing_path_failure_gives_working_retry_command(daemon_factory, argument):
     with daemon_factory(daemon_id="cfmp") as cobox:

@@ -651,18 +651,20 @@ blocks cancellation. A refusal names protection, the owner or holders and points
 `cobox show INSTANCE`. A requested stop of an unprotected serving supervisor
 starts the `retention.supervisor_recovery` cleanup hold.
 
-Jobs do not inherit the caller's shell environment, even when `cobox run` is
-submitted from a pinned development shell. Repeat `--env KEY` to forward a caller
-variable or `--env KEY=VALUE` to set an explicit value. An unset caller variable
-is refused with a command to supply its value. Jobs otherwise
-use the systemd user manager's environment and cobox's [pinned kubeconfig](#general).
+Jobs run with cobox's installed unit `PATH` (recorded by `cobox install`) and do
+not inherit the caller's shell environment, even when `cobox run` is submitted
+from a pinned development shell. Repeat `--env KEY` to forward a caller variable
+or `--env KEY=VALUE` to set an explicit value (including `--env PATH` to override
+cobox's baseline `PATH` for shell-only tools). An unset caller variable is refused
+with a command to supply its value. Jobs otherwise use the systemd user manager's
+environment, the daemon's baseline `PATH`, and cobox's [pinned kubeconfig](#general).
 
 An exit status of `127` without an explicit `PATH`, when the job wrapper recorded
-that its command did not resolve, records the cobox reason code
-`job_environment_missing_path`, explains the caller environment boundary and
-gives a retry command forwarding `PATH` and `HOME`. cobox does not change the
-job's environment. A resolved command that exits `127` keeps `command_exit`,
-including when a command inside its shell script is missing.
+that its command did not resolve on cobox's installed `PATH`, records the cobox
+reason code `job_environment_missing_path`, explains the caller environment
+boundary and gives a retry command forwarding `PATH` and `HOME`. cobox does not
+change the job's environment. A resolved command that exits `127` keeps
+`command_exit`, including when a command inside its shell script is missing.
 
 For an application that uses devenv, forward `PATH` and `HOME` and enter the
 checkout's pinned environment inside the admitted job:

@@ -1095,8 +1095,9 @@ class JobManager:
                 "failed",
                 exit_code=exit_code,
                 error=(
-                    "command exited with status 127; jobs get only their explicitly supplied "
-                    "caller environment; PATH was not forwarded. Forward PATH and HOME from "
+                    "command exited with status 127; cobox searched its installed unit PATH "
+                    "because jobs get only their explicitly supplied caller environment and "
+                    "caller PATH was not forwarded. Forward PATH and HOME from "
                     f"the submitting shell; next: {shlex.join(command)}"
                 ),
                 end_reason=MISSING_PATH,
@@ -1556,6 +1557,7 @@ class JobManager:
 
         pause_point("job_launching_before_unit")
         exit_path = self._exit_path(job)
+        daemon_path = os.environ.get("PATH")
         command = systemd_command(
             self.config,
             job.unit_name or "",
@@ -1570,6 +1572,7 @@ class JobManager:
             ],
             cwd=job.cwd,
             env_path=env_path,
+            env={"PATH": daemon_path} if daemon_path else None,
             account_usage=True,
             deployment_uid=self.ledger.get_deployment(job.deployment_instance).uid
             if job.deployment_instance

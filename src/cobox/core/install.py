@@ -59,21 +59,96 @@ UPDATE_UNITS = ("cobox-update.service", "cobox-update.timer")
 DEFAULT_PATH = (
     "~/.local/bin",
     "~/.nix-profile/bin",
+    "/usr/local/sbin",
     "/usr/local/bin",
-    "/usr/bin",
     "/usr/sbin",
+    "/usr/bin",
+    "/sbin",
     "/bin",
     "/snap/bin",
 )
 # Directories that last only as long as one login or shell, which a unit outlives.
 SESSION_ROOTS = ("/tmp", "/var/tmp", "/dev/shm", "/run/user")
+# Cache Directory Tagging Specification signature (https://bford.info/cachedir/).
+CACHEDIR_TAG_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
+# Content-addressed ephemeral version slots (e.g. 32+ hex hashes in agent harnesses).
+HEX_SLOT_RE = re.compile(r"^[0-9a-fA-F]{32,}$")
 
 
-def unit_path(environment_path: str | None = None) -> str:
-    """The PATH cobox's units run with: the installing user's directories that outlive the
-    session, then the defaults. Units do not inherit a login shell's PATH, so the directories
-    the user's toolchains live in are recorded here, at install."""
+def _own_venv_root() -> Path | None:
+    if sys.prefix == sys.base_prefix:
+        return None
+    return Path(sys.prefix)
+
+
+def _cache_roots() -> tuple[Path, ...]:
+    raw_xdg = os.environ.get("XDG_CACHE_HOME", "")
+    xdg = (
+        Path(raw_xdg) if raw_xdg and Path(raw_xdg).is_absolute() else Path("~/.cache").expanduser()
+    )
+    return (xdg, Path("/var/cache"))
+
+
+def _has_cachedir_tag(path: Path, resolved: Path | None) -> bool:
+    candidates = [path, *path.parents]
+    if resolved is not None and resolved != path:
+        candidates.extend([resolved, *resolved.parents])
+    seen: set[Path] = set()
+    for directory in candidates:
+        if directory in seen:
+            continue
+        seen.add(directory)
+        tag = directory / "CACHEDIR.TAG"
+        try:
+            if not tag.is_file():
+                continue
+            with tag.open("rb") as handle:
+                if handle.read(len(CACHEDIR_TAG_SIGNATURE)) == CACHEDIR_TAG_SIGNATURE:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _is_ephemeral_path(path: Path) -> bool:
+    if any(path.is_relative_to(root) for root in SESSION_ROOTS):
+        return True
+    if any(part.endswith("multishells") for part in path.parts):
+        return True
+    if "node_modules" in path.parts:
+        return True
+    if any(HEX_SLOT_RE.fullmatch(part) for part in path.parts):
+        return True
+    resolved: Path | None = None
+    with suppress(OSError):
+        resolved = path.resolve()
+    venv = _own_venv_root()
+    if venv is not None:
+        if path.is_relative_to(venv):
+            return True
+        if resolved is not None:
+            with suppress(OSError):
+                if resolved.is_relative_to(venv.resolve()):
+                    return True
+    for root in _cache_roots():
+        if path.is_relative_to(root):
+            return True
+        if resolved is not None and root.exists():
+            with suppress(OSError):
+                if resolved.is_relative_to(root.resolve()):
+                    return True
+    return _has_cachedir_tag(path, resolved)
+
+
+def sanitize_unit_path(environment_path: str | None = None) -> tuple[str, list[str]]:
+    """Build the PATH cobox's units run with and return `(path, dropped_ephemeral_entries)`.
+
+    Keeps the installing user's durable directories followed by `DEFAULT_PATH`, omitting
+    session-only, cache, cobox-venv, `node_modules`, content-addressed hex slot, relative,
+    and missing directories. Returned dropped entries are deduplicated in order.
+    """
     entries: list[str] = []
+    dropped: list[str] = []
     user = environment_path if environment_path is not None else os.environ.get("PATH", "")
     for raw, own in [
         *((raw, True) for raw in user.split(os.pathsep)),
@@ -82,16 +157,29 @@ def unit_path(environment_path: str | None = None) -> str:
         if not raw:
             continue
         path = Path(raw).expanduser()
-        if not path.is_absolute() or str(path) in entries:
+        rendered = str(path)
+        if not path.is_absolute() or rendered in entries:
             continue
-        if own and (
-            not path.is_dir()
-            or any(path.is_relative_to(root) for root in SESSION_ROOTS)
-            or any(part.endswith("multishells") for part in path.parts)
-        ):
-            continue
-        entries.append(str(path))
-    return os.pathsep.join(entries)
+        if own:
+            if _is_ephemeral_path(path):
+                if rendered not in dropped:
+                    dropped.append(rendered)
+                continue
+            if not path.is_dir():
+                continue
+        entries.append(rendered)
+    dropped = [entry for entry in dropped if entry not in entries]
+    return os.pathsep.join(entries), dropped
+
+
+def unit_path(environment_path: str | None = None) -> str:
+    """The PATH cobox's units run with: the installing user's directories that outlive the
+    session, then the defaults. Units do not inherit a login shell's PATH, so the directories
+    the user's toolchains live in are recorded here, at install."""
+    return sanitize_unit_path(environment_path)[0]
+
+
+_DEFAULT_UNIT_PATH = unit_path
 
 
 POSTGRES_URL_TOOLS = ("psql", "pg_dump", "pg_restore")
@@ -859,7 +947,10 @@ def install(*, allow_incompatible_migration: bool = False) -> list[str]:
     check_linux_host()
     config = load_config()
     box = config.require_daemon_id() == "box"
-    search_path = unit_path()
+    if unit_path is _DEFAULT_UNIT_PATH:
+        search_path, dropped_path = sanitize_unit_path()
+    else:
+        search_path, dropped_path = unit_path(), []
     if missing := missing_tools(search_path, config):
         if any("/" in item or os.sep in item for item in missing):
             remedy = "check fork_tool in cobox's config or install it at that path"
@@ -899,6 +990,11 @@ def install(*, allow_incompatible_migration: bool = False) -> list[str]:
         raise RuntimeError(
             "another update or daemon restart is in progress; next: cobox install"
         ) from error
+    if dropped_path:
+        print(
+            f"cobox: omitted ephemeral PATH entries: {', '.join(dropped_path)}",
+            file=sys.stderr,
+        )
     if linger_warning := check_linger():
         print(f"cobox: {linger_warning}", file=sys.stderr)
     return enabled

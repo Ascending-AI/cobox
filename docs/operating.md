@@ -216,15 +216,19 @@ and, for a box release from the canonical repository, the
 with the installing interpreter and get no update timer.
 
 Units do not inherit a login shell's `PATH`, so `cobox install` records one in them:
-the installing shell's `PATH` without directories that last only one session (under
-`/tmp`, `/var/tmp`, `/dev/shm` or `/run/user`, any `*multishells` directory, and
-missing ones), followed by `~/.local/bin`, `~/.nix-profile/bin` and the system
-directories. Jobs and adapters run with it. Install from a shell that finds your
-toolchain. `cobox install` refuses before any effect when the configured `fork_tool` cannot fork
-with that `PATH` (`git` for the built-in `git-worktree` backend, or the configured external
-executable and its optional [`preflight`](fork-contract.md#install-preflight-preflight) check),
-naming what is missing or failed. Rerun `cobox install` after moving a
-toolchain; `cobox update` keeps the recorded `PATH`.
+the installing shell's `PATH` without ephemeral directories (under `/tmp`, `/var/tmp`,
+`/dev/shm` or `/run/user`, any `*multishells` directory, cobox's own virtual environment,
+`$XDG_CACHE_HOME`/`~/.cache`, `/var/cache` or any directory under a `CACHEDIR.TAG`,
+any `node_modules` path, any 32+ hex content-addressed slot, and missing ones),
+followed by `~/.local/bin`, `~/.nix-profile/bin` and the system `bin`/`sbin`
+directories. `cobox install` reports any omitted ephemeral entries on stderr. Jobs
+(overridable per job with `--env PATH`) and adapters run with this recorded `PATH`.
+Install from a shell that finds your toolchain. `cobox install` refuses before any
+effect when the configured `fork_tool` cannot fork with that `PATH` (`git` for the
+built-in `git-worktree` backend, or the configured external executable and its optional
+[`preflight`](fork-contract.md#install-preflight-preflight) check), naming what is
+missing or failed. Rerun `cobox install` after moving a toolchain; `cobox update`
+keeps the recorded `PATH`.
 The socket listens at the configured `bind`; the service and GC use the config
 file selected by `COBOX_CONFIG`. Reinstalling keeps the listener open unless its
 configured address changes. `cobox uninstall` stops and removes these units.
