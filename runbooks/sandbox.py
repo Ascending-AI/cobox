@@ -88,18 +88,19 @@ def main() -> None:
         "pressure_relief = false",
         "auto_update = false",
     ]
-    raw = tomllib.loads(config_path().read_text())
+    cfg = config_path()
+    raw = tomllib.loads(cfg.read_text()) if cfg.exists() else {}
     class_sections = {f"classes.{name}": values for name, values in box.classes.as_dict().items()}
     if box.apps:
         # Apps and stores copy as written: the sandbox reaches the same stores and repositories.
         sections = class_sections | {"ceilings": asdict(box.ceilings)}
-        sections |= {f"stores.{name}": values for name, values in raw["stores"].items()}
+        sections |= {f"stores.{name}": values for name, values in raw.get("stores", {}).items()}
         # Fixture sources stay with the box, as in the single-app form.
         sections |= {
             f"apps.{name}": {
                 key: value for key, value in values.items() if key != "fixture_sources"
             }
-            for name, values in raw["apps"].items()
+            for name, values in raw.get("apps", {}).items()
         }
         # infra.sh describes each kind's default store, for runbooks that reach one directly.
         infra_values = _infra(type(box.infra)())
@@ -107,14 +108,14 @@ def main() -> None:
             if store.default:
                 infra_values |= {k: v for k, v in _infra(store.settings).items() if v is not None}
     else:
-        lines.insert(0, f"repository = {json.dumps(str(box.repository))}")
+        if box.repository is not None:
+            lines.insert(0, f"repository = {json.dumps(str(box.repository))}")
         if box.secrets_source:
             lines.append(f"secrets_source = {json.dumps(str(box.secrets_source))}")
         infra_values = _infra(box.infra)
-        sections = class_sections | {
-            "ceilings": asdict(box.ceilings),
-            "infra": infra_values,
-        }
+        sections = class_sections | {"ceilings": asdict(box.ceilings)}
+        if any(value is not None for value in infra_values.values()):
+            sections["infra"] = infra_values
     for section, values in sections.items():
         lines += _table(section, {k: v for k, v in values.items() if v is not None})
     config = root / "config.toml"
