@@ -43,14 +43,15 @@ properties = dict(
 )
 env = os.environ.copy()
 env.pop("KUBECONFIG", None)
-if env_file := properties.get("EnvironmentFile"):
-    for line in Path(env_file.removeprefix("-")).read_text().splitlines():
-        key, value = line.split("=", 1)
-        env[key] = shlex.split(value)[0]
+env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 for arg in args:
     if arg.startswith("--setenv="):
         key, value = arg.removeprefix("--setenv=").split("=", 1)
         env[key] = value
+if env_file := properties.get("EnvironmentFile"):
+    for line in Path(env_file.removeprefix("-")).read_text().splitlines():
+        key, value = line.split("=", 1)
+        env[key] = shlex.split(value)[0]
 exit_path = None
 if "cobox-job" in command:
     exit_path = command[command.index("cobox-job") + 1]

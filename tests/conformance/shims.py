@@ -171,17 +171,19 @@ assert not path.exists(), "duplicate unit"
 command = args[args.index("--") + 1:]
 properties = dict(arg.removeprefix("--property=").split("=", 1)
                   for arg in args if arg.startswith("--property="))
-# A user unit does not inherit the caller's KUBECONFIG; Cobox must set it.
+# A user unit starts with systemd's bare default PATH and does not inherit the
+# caller's KUBECONFIG; --setenv applies before EnvironmentFile (real systemd order).
 env = os.environ.copy()
 env.pop("KUBECONFIG", None)
-if env_file := properties.get("EnvironmentFile"):
-    for line in Path(env_file.removeprefix("-")).read_text().splitlines():
-        key, value = line.split("=", 1)
-        env[key] = shlex.split(value)[0]
+env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 for arg in args:
     if arg.startswith("--setenv="):
         key, value = arg.removeprefix("--setenv=").split("=", 1)
         env[key] = value
+if env_file := properties.get("EnvironmentFile"):
+    for line in Path(env_file.removeprefix("-")).read_text().splitlines():
+        key, value = line.split("=", 1)
+        env[key] = shlex.split(value)[0]
 expected_kubeconfig = os.environ.get("CONFORMANCE_KUBECONFIG")
 if expected_kubeconfig:
     assert env.get("KUBECONFIG") == expected_kubeconfig, f"unpinned unit: {unit}"

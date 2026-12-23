@@ -402,6 +402,7 @@ def test_fresh_install_creates_config_and_succeeds_without_apps(tmp_path, monkey
     from cobox.core import config
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
     monkeypatch.delenv("COBOX_CONFIG", raising=False)
     calls = _record_systemctl(monkeypatch)
 
@@ -592,6 +593,259 @@ def test_unit_path_keeps_the_installers_lasting_directories_then_the_defaults(
     assert entries[2:] == [
         str(Path(d).expanduser()) for d in install.DEFAULT_PATH if d != "/usr/bin"
     ]
+    assert "/usr/local/sbin" in entries
+    assert "/sbin" in entries
+
+
+def test_sanitize_unit_path_filters_ephemeral_entries_and_keeps_durable_toolchains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "SESSION_ROOTS", ("/run/user",))
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    xdg_cache = tmp_path / "xdg-cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_cache))
+
+    # Durable user toolchains, including a hand-made durable venv (VIRTUAL_ENV + pyvenv.cfg).
+    durable_local = home / ".local/bin"
+    durable_cargo = home / ".cargo/bin"
+    durable_hirsel = home / ".hirsel/bin"
+    durable_bun = home / ".bun/bin"
+    durable_venv = tmp_path / "my-durable-venv"
+    durable_venv_bin = durable_venv / "bin"
+    (durable_venv).mkdir(parents=True)
+    (durable_venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    monkeypatch.setenv("VIRTUAL_ENV", str(durable_venv))
+    short_hex = tmp_path / "deadbeef/bin"
+    nix_like = tmp_path / "0123456789abcdef0123456789abcdef-git-2.44/bin"
+    bad_tag_dir = tmp_path / "not-a-cache/bin"
+    bad_tag_dir.mkdir(parents=True)
+    (bad_tag_dir.parent / "CACHEDIR.TAG").write_text("not a cachedir tag\n")
+    for directory in (
+        durable_local,
+        durable_cargo,
+        durable_hirsel,
+        durable_bun,
+        durable_venv_bin,
+        short_hex,
+        nix_like,
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    # 1. Cobox's own virtual environment (sys.prefix != sys.base_prefix).
+    own_venv = tmp_path / "cobox-own-venv"
+    own_venv_bin = own_venv / "bin"
+    own_venv_bin.mkdir(parents=True)
+    own_venv_link = tmp_path / "cobox-venv-link"
+    own_venv_link.symlink_to(own_venv_bin)
+    monkeypatch.setattr(install.sys, "prefix", str(own_venv))
+    monkeypatch.setattr(install.sys, "base_prefix", "/usr")
+
+    # 2. Cache directories: $XDG_CACHE_HOME, /var/cache, and ancestor CACHEDIR.TAG.
+    xdg_uv_bin = xdg_cache / "uv/archive-v0/slot/bin"
+    xdg_uv_bin.mkdir(parents=True)
+    var_cache_bin = Path("/var/cache/uv/archive-v0/slot/bin")
+    tagged_root = tmp_path / "custom-cache"
+    tagged_bin = tagged_root / "nested/bin"
+    tagged_bin.mkdir(parents=True)
+    (tagged_root / "CACHEDIR.TAG").write_text(
+        "Signature: 8a477f597d28d172789f06886806bc55\n# Created by test.\n"
+    )
+
+    # 3. node_modules path component.
+    node_bin = tmp_path / "repo/node_modules/.bin"
+    node_bin.mkdir(parents=True)
+
+    # 4. 32+ character hex component (lowercase 32 and uppercase 64).
+    hex32_bin = tmp_path / ("a" * 32) / "bin"
+    hex64_bin = tmp_path / ("0123456789ABCDEF" * 4) / "bin"
+    hex32_bin.mkdir(parents=True)
+    hex64_bin.mkdir(parents=True)
+
+    raw_path = os.pathsep.join(
+        [
+            str(own_venv_bin),
+            str(own_venv_link),
+            str(xdg_uv_bin),
+            str(var_cache_bin),
+            str(tagged_bin),
+            str(node_bin),
+            str(hex32_bin),
+            str(hex64_bin),
+            str(node_bin),  # duplicate ephemeral entry must be deduplicated in dropped
+            str(durable_local),
+            str(durable_cargo),
+            str(durable_hirsel),
+            str(durable_bun),
+            str(durable_venv_bin),
+            str(short_hex),
+            str(nix_like),
+            str(bad_tag_dir),
+        ]
+    )
+
+    cleaned, dropped = install.sanitize_unit_path(raw_path)
+    entries = cleaned.split(os.pathsep)
+
+    assert dropped == [
+        str(own_venv_bin),
+        str(own_venv_link),
+        str(xdg_uv_bin),
+        str(var_cache_bin),
+        str(tagged_bin),
+        str(node_bin),
+        str(hex32_bin),
+        str(hex64_bin),
+    ]
+    for omitted in dropped:
+        assert omitted not in entries
+    for kept in (
+        durable_local,
+        durable_cargo,
+        durable_hirsel,
+        durable_bun,
+        durable_venv_bin,
+        short_hex,
+        nix_like,
+        bad_tag_dir,
+    ):
+        assert str(kept) in entries
+    assert "/usr/local/sbin" in entries
+    assert "/sbin" in entries
+    assert install.unit_path(raw_path) == cleaned
+
+
+def test_sanitize_unit_path_xdg_cache_fallback_and_system_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "SESSION_ROOTS", ("/run/user",))
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    # Relative XDG_CACHE_HOME must fall back to ~/.cache.
+    monkeypatch.setenv("XDG_CACHE_HOME", "relative/cache")
+    default_cache_bin = home / ".cache/uv/bin"
+    default_cache_bin.mkdir(parents=True)
+
+    # When sys.prefix == sys.base_prefix, cobox is not in a venv; do not drop prefix dirs.
+    system_prefix = tmp_path / "sysroot"
+    system_bin = system_prefix / "bin"
+    system_bin.mkdir(parents=True)
+    monkeypatch.setattr(install.sys, "prefix", str(system_prefix))
+    monkeypatch.setattr(install.sys, "base_prefix", str(system_prefix))
+
+    cleaned, dropped = install.sanitize_unit_path(
+        os.pathsep.join([str(default_cache_bin), str(system_bin)])
+    )
+    entries = cleaned.split(os.pathsep)
+    assert dropped == [str(default_cache_bin)]
+    assert str(default_cache_bin) not in entries
+    assert str(system_bin) in entries
+
+
+def test_install_reports_omitted_ephemeral_path_entries_on_stderr(
+    config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from cobox import cli
+
+    monkeypatch.setattr(install, "SESSION_ROOTS", ("/run/user",))
+    directory = tmp_path / "systemd/user"
+    monkeypatch.setattr(install, "unit_dir", lambda: directory)
+    monkeypatch.setattr(install, "load_config", lambda: config)
+    _record_systemctl(monkeypatch)
+
+    durable = tmp_path / "durable/bin"
+    durable.mkdir(parents=True)
+    ephemeral = tmp_path / "app/node_modules/.bin"
+    ephemeral.mkdir(parents=True)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(ephemeral), str(durable), "/usr/bin"]))
+
+    assert cli.main(["install"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "cobox.socket, cobox.service and cobox-gc.timer installed and started; "
+        "editable or noncanonical installs have no update timer\n"
+    )
+    assert f"omitted ephemeral PATH entries: {ephemeral}" in captured.err
+    service = (directory / "cobox.service").read_text()
+    path_line = next(line for line in service.splitlines() if line.startswith('Environment="PATH='))
+    assert str(durable) in path_line
+    assert str(ephemeral) not in path_line
+    assert "/usr/local/sbin" in path_line and "/sbin" in path_line
+
+
+def test_sanitize_unit_path_keeps_durable_uv_venv_and_survives_fs_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "SESSION_ROOTS", ("/run/user",))
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(install.sys, "prefix", "/usr")
+    monkeypatch.setattr(install.sys, "base_prefix", "/usr")
+
+    # 1. Durable uv venv: CACHEDIR.TAG sits beside pyvenv.cfg -> must be kept.
+    uv_venv = tmp_path / "tools-venv"
+    uv_venv_bin = uv_venv / "bin"
+    uv_venv_bin.mkdir(parents=True)
+    (uv_venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    (uv_venv / "CACHEDIR.TAG").write_text(
+        "Signature: 8a477f597d28d172789f06886806bc55\n# Created by uv.\n"
+    )
+
+    # 2. Symlink pointing into node_modules or a 32-hex slot -> must be dropped.
+    node_target = tmp_path / "proj/node_modules/.bin"
+    node_target.mkdir(parents=True)
+    node_link = tmp_path / "stable-node-link"
+    node_link.symlink_to(node_target)
+    hex_target = tmp_path / ("f" * 32) / "bin"
+    hex_target.mkdir(parents=True)
+    hex_link = tmp_path / "stable-hex-link"
+    hex_link.symlink_to(hex_target)
+
+    # 3. Symlink loop on PATH and unreadable XDG_CACHE_HOME parent -> must not crash.
+    loop_a = tmp_path / "loop_a"
+    loop_b = tmp_path / "loop_b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+
+    locked_parent = tmp_path / "locked"
+    locked_parent.mkdir()
+    locked_cache = locked_parent / "cache"
+    locked_cache.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(locked_cache))
+    locked_parent.chmod(0o000)
+    try:
+        cleaned, dropped = install.sanitize_unit_path(
+            os.pathsep.join([str(uv_venv_bin), str(node_link), str(hex_link), str(loop_a)])
+        )
+    finally:
+        locked_parent.chmod(0o755)
+
+    entries = cleaned.split(os.pathsep)
+    assert str(uv_venv_bin) in entries
+    assert str(uv_venv_bin) not in dropped
+    assert str(node_link) in dropped
+    assert str(hex_link) in dropped
+    assert str(loop_a) not in entries
+
+
+def test_install_refusal_mentions_omitted_ephemeral_path_when_tool_was_dropped(
+    config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "SESSION_ROOTS", ("/run/user",))
+    monkeypatch.setattr(install, "missing_tools", MISSING_TOOLS)
+    monkeypatch.setattr(install, "unit_dir", lambda: tmp_path / "systemd/user")
+    _record_systemctl(monkeypatch)
+    ephemeral_bin = tmp_path / "proj/node_modules/.bin"
+    _executable(ephemeral_bin, "custom-fork")
+    custom_cfg = replace(config, fork_tool="custom-fork")
+    monkeypatch.setattr(install, "load_config", lambda: custom_cfg)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(ephemeral_bin), "/usr/bin"]))
+
+    with pytest.raises(RuntimeError) as exc_info:
+        install.install()
+    message = str(exc_info.value)
+    assert f"omitted ephemeral PATH entries: {ephemeral_bin}" in message
+    assert "durable PATH directory" in message
 
 
 def test_units_run_with_the_path_recorded_at_install() -> None:

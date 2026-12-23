@@ -939,6 +939,7 @@ def test_missing_path_guidance_only_for_unconfigured_command_exit(
     assert ended.env_keys == job.env_keys
     if missing_path:
         assert ended.end_reason == "job_environment_missing_path"
+        assert "cobox searched its installed unit PATH" in ended.error
         assert "PATH was not forwarded" in ended.error
         assert "--env PATH --env HOME -- some-tool" in ended.error
     else:
@@ -981,8 +982,11 @@ def test_job_environment_uses_private_file_until_job_ends(
     assert unit_state["environment_file"] == str(env_path)
     assert unit_state["setenv"] == [
         f"--setenv=KUBECONFIG={config.state_dir / 'kubeconfig'}",
+        f"--setenv=PATH={os.environ['PATH']}",
         "--setenv=COBOX_DAEMON_ID=box",
     ]
+    assert "PATH=" not in env_path.read_text()
+    assert json.loads(job.env_keys) == ["JOB_SECRET"]
     assert env_path.exists()
     shown = subprocess.run(
         ["systemctl", "--user", "show", job.unit_name or "", "-p", "Environment"],

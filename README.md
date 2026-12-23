@@ -157,7 +157,7 @@ Install cobox on a Linux host (job admission works with zero configured apps):
 | `cobox destroy INSTANCE` | Stop a stamp-verified stack and tear down its data (`--keep-data` preserves it). |
 
 - **Deploy flags:** pass `--fork --source PATH` (creates an isolated Git worktree fetching `REV` from `PATH`) or `--checkout PATH` (uses an existing clean checkout); `--ttl` sets lease duration, not deployment lifetime.
-- **Job environment:** `cobox run` jobs do not inherit your shell environment; repeat `--env KEY` (e.g. `--env PATH`) or `--env KEY=VALUE` when needed. Full grammar: [docs/reference.md](docs/reference.md#commands).
+- **Job environment:** `cobox run` jobs run with cobox's installed `PATH` (from `cobox install`) and do not inherit your shell environment; pass `--env PATH` or `--env KEY[=VALUE]` for shell-only tools or vars. Full grammar: [docs/reference.md](docs/reference.md#commands).
 
 ### Sharing a stack and fail-fast refusals in action
 

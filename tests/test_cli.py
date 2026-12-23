@@ -893,6 +893,7 @@ def test_cli_run_help_explains_explicit_environment(capsys):
         cli.main(["run", "--help"])
     assert error.value.code == 0
     help_text = " ".join(capsys.readouterr().out.split())
+    assert "Jobs run with cobox's installed unit PATH" in help_text
     assert "Jobs do not inherit the caller's shell environment" in help_text
     assert "--env PATH --env HOME" in help_text
     assert "KEY[=VALUE]" in help_text
