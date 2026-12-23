@@ -903,6 +903,82 @@ def test_sandbox_env_and_wrapper_resolve_strictly_to_sandbox(config, ledger, tmp
     assert "COBOX_CONFIG" in guarded.stderr and "COBOX_URL" in guarded.stderr
 
 
+@pytest.mark.parametrize("config_text", [None, '# admission-only\nbind = "127.0.0.1:9876"\n'])
+def test_sandbox_admission_only_omits_repository_and_loads_cleanly(tmp_path, config_text):
+    import os
+    import re
+    import sys
+    import tomllib
+
+    from cobox.core.config import load_config
+
+    if config_text is not None:
+        default_config = Path.home() / ".config/cobox/config.toml"
+        default_config.parent.mkdir(parents=True, exist_ok=True)
+        default_config.write_text(config_text)
+
+    environment = dict(os.environ)
+    environment.pop("COBOX_CONFIG", None)
+    environment.pop("COBOX_URL", None)
+
+    destination = tmp_path / "sandbox-admission-only"
+    subprocess.run(
+        [sys.executable, "runbooks/sandbox.py", str(destination)],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    sandbox_config = destination / "config.toml"
+    text = sandbox_config.read_text()
+    assert "None" not in text
+    assert "None" not in (destination / "infra.sh").read_text()
+
+    values = tomllib.loads(text)
+    assert "repository" not in values
+    assert "infra" not in values
+
+    loaded = load_config(sandbox_config, create=False)
+    assert loaded.repository is None
+    assert loaded.apps == {}
+    assert not loaded.has_apps
+    assert loaded.pressure_relief is False
+    assert loaded.auto_update is False
+    assert re.fullmatch(r"s[a-z0-9]{3}", loaded.require_daemon_id())
+
+
+def test_sandbox_apps_without_stores_loads_cleanly(tmp_path):
+    import os
+    import sys
+
+    from cobox.core.config import load_config
+
+    default_config = Path.home() / ".config/cobox/config.toml"
+    default_config.parent.mkdir(parents=True, exist_ok=True)
+    default_config.write_text('[apps.demo]\nrepository = "/checkout"\n')
+
+    environment = dict(os.environ)
+    environment.pop("COBOX_CONFIG", None)
+    environment.pop("COBOX_URL", None)
+
+    destination = tmp_path / "sandbox-apps-no-stores"
+    subprocess.run(
+        [sys.executable, "runbooks/sandbox.py", str(destination)],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    sandbox_config = destination / "config.toml"
+    loaded = load_config(sandbox_config, create=False)
+    assert list(loaded.apps) == ["demo"]
+    assert loaded.apps["demo"].repository == Path("/checkout")
+    assert loaded.stores == {}
+    assert loaded.repository is None
+
+
 def test_discovery_skips_foreign_namespace(config, ledger, app_repo, monkeypatch):
     from cobox.hangar.discovery import Discovery
 
