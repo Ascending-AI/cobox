@@ -1,9 +1,10 @@
 import shlex
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from cobox.attempts import failure, project, recover, settle
-from cobox.core import attempts, db
+from cobox.core import attempts, db, models
 from cobox.core.db import Database, migrate
 from cobox.core.ledger import Ledger
 from cobox.tower.jobs import CANCELLED_BY_REQUEST
@@ -1375,3 +1376,83 @@ def test_recovery_leaves_live_deploy_workers_to_finish_their_adapter_clock(
         assert record["timing_complete"]
         assert record["application_seconds"] == 4
         assert record["cobox_seconds"] == 2
+
+
+def test_subsecond_job_records_nonzero_timings_and_receipt(ledger, monkeypatch):
+    database = ledger.database
+    base = datetime(2026, 12, 23, 13, 17, 13, 100_000, tzinfo=UTC)
+    clock = {"now": base}
+    monkeypatch.setattr(models, "utc_now", lambda: clock["now"])
+
+    received_at = attempts.now()
+    attempt_id = begin(database, "subsecond", kind="submit_job", received_at=received_at)
+
+    clock["now"] = base + timedelta(milliseconds=50)
+    with attempts.bound(database, attempt_id):
+        job = ledger.create_job(
+            "fast-job",
+            "eval",
+            "owner",
+            ["true"],
+            cwd=None,
+            env_keys=[],
+            unit_name="cobox-job-fast",
+            log_path="/tmp/fast.log",
+            deployment_instance=None,
+            detach=False,
+        )
+    clock["now"] = base + timedelta(milliseconds=100)
+    ledger.mark_job_launching(job.id)
+    clock["now"] = base + timedelta(milliseconds=150)
+    ledger.mark_job_running(job.id)
+    clock["now"] = base + timedelta(milliseconds=650)
+    finished = ledger.finish_job(job.id, "succeeded", exit_code=0)
+
+    assert finished.created_at == "2026-12-23T13:17:13.150000Z"
+    assert finished.admitted_at == "2026-12-23T13:17:13.200000Z"
+    assert finished.started_at == "2026-12-23T13:17:13.250000Z"
+    assert finished.finished_at == "2026-12-23T13:17:13.750000Z"
+
+    settle(ledger, attempt_id)
+    attempts.flush(database)
+    record = attempts.get(database, attempt_id)
+
+    assert record["outcome"] == "succeeded"
+    assert record["finished_at"] == "2026-12-23T13:17:13.750000Z"
+    assert record["elapsed_seconds"] == pytest.approx(0.65)
+    assert record["queue_seconds"] == pytest.approx(0.10)
+    assert record["run_seconds"] == pytest.approx(0.50)
+    assert record["application_seconds"] == pytest.approx(0.50)
+    assert record["cobox_seconds"] == pytest.approx(0.15)
+    assert attempts.receipt(record) == "Time: cobox 0.150s; application 0.500s; elapsed 0.650s"
+
+
+def test_legacy_whole_second_rows_compute_timings_cleanly(ledger):
+    database = ledger.database
+    attempt_id = begin(
+        database,
+        "legacy-whole-sec",
+        kind="submit_job",
+        received_at="2026-01-01T00:00:00Z",
+    )
+    with database.transaction() as connection:
+        connection.execute(
+            "INSERT INTO job(id,class,owner,argv,env_keys,state,created_at,"
+            "admitted_at,started_at,finished_at,exit_code) "
+            "VALUES ('legacy-job','eval','owner','[]','[]','succeeded',"
+            "'2026-01-01T00:00:01Z','2026-01-01T00:00:02Z',"
+            "'2026-01-01T00:00:03Z','2026-01-01T00:00:08Z',0)"
+        )
+        connection.execute(
+            "INSERT INTO attempt_job VALUES ('legacy-whole-sec','legacy-job','application')"
+        )
+    settle(ledger, attempt_id)
+    attempts.flush(database)
+    record = attempts.get(database, attempt_id)
+
+    assert record["outcome"] == "succeeded"
+    assert record["elapsed_seconds"] == pytest.approx(8.0)
+    assert record["queue_seconds"] == pytest.approx(2.0)
+    assert record["run_seconds"] == pytest.approx(5.0)
+    assert record["cobox_seconds"] == pytest.approx(3.0)
+    assert attempts.receipt(record) == "Time: cobox 3.000s; application 5.000s; elapsed 8.000s"

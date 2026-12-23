@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from app_support import create_managed_deployment
 
+from cobox.core import attempts
 from cobox.core.db import MIGRATIONS, Database, migrate
 from cobox.core.ledger import Ledger, LedgerError
+from cobox.core.models import timestamp
 from cobox.fixtures.identity import IngestionIdentity
 from cobox.fixtures.manager import FixtureRegistry
 from cobox.fixtures.receipts import ReceiptStore
@@ -228,23 +231,23 @@ def test_lease_expiry_heartbeat_release_and_event_log(ledger: Ledger) -> None:
     assert lease.as_dict(start)["status"] == "active"
 
     heartbeat = ledger.heartbeat_lease(lease.id, now=start + timedelta(seconds=30))
-    assert heartbeat.heartbeat_at == "2026-01-02T12:00:30Z"
-    assert heartbeat.expires_at == "2026-01-02T12:01:30Z"
+    assert heartbeat.heartbeat_at == "2026-01-02T12:00:30.000000Z"
+    assert heartbeat.expires_at == "2026-01-02T12:01:30.000000Z"
     assert heartbeat.ttl_seconds == 60
 
     heartbeat = ledger.heartbeat_lease(lease.id, ttl="2m", now=start + timedelta(seconds=45))
-    assert heartbeat.expires_at == "2026-01-02T12:02:45Z"
+    assert heartbeat.expires_at == "2026-01-02T12:02:45.000000Z"
     assert heartbeat.ttl_seconds == 120
 
     assert ledger.expire_leases(now=start + timedelta(seconds=166)) == [lease.id]
     assert ledger.get_lease(lease.id).as_dict(start + timedelta(seconds=166))["status"] == "expired"
-    with pytest.raises(LedgerError, match="lease expired at 2026-01-02T12:02:45Z"):
+    with pytest.raises(LedgerError, match=r"lease expired at 2026-01-02T12:02:45\.000000Z"):
         ledger.heartbeat_lease(lease.id, now=start + timedelta(seconds=166))
     assert ledger.expire_leases(now=start + timedelta(seconds=167)) == []
 
     released = ledger.release_lease(lease.id, now=start + timedelta(seconds=168))
     assert released.as_dict(start + timedelta(seconds=168))["status"] == "released"
-    with pytest.raises(LedgerError, match="lease released at 2026-01-02T12:02:48Z"):
+    with pytest.raises(LedgerError, match=r"lease released at 2026-01-02T12:02:48\.000000Z"):
         ledger.heartbeat_lease(lease.id, now=start + timedelta(seconds=169))
     kinds = [event.kind for event in ledger.list_events(20)]
     assert kinds.count("lease.expired") == 1
@@ -773,3 +776,22 @@ def test_provision_checkout_refuses_a_second_instance_in_one_checkout(
         "next: deploy two from a separate checkout, or with --fork"
     )
     assert [row["instance"] for row in ledger.list_deployments()] == ["one"]
+
+
+def test_timestamp_always_emits_six_digit_utc_microseconds() -> None:
+    pattern = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
+    assert timestamp(datetime(2026, 12, 23, 13, 17, 13, 0, tzinfo=UTC)) == (
+        "2026-12-23T13:17:13.000000Z"
+    )
+    assert timestamp(datetime(2026, 12, 23, 13, 17, 13, 272914, tzinfo=UTC)) == (
+        "2026-12-23T13:17:13.272914Z"
+    )
+    assert timestamp(datetime(2026, 12, 23, 13, 17, 13, 50, tzinfo=UTC)) == (
+        "2026-12-23T13:17:13.000050Z"
+    )
+    assert (
+        timestamp(datetime(2026, 12, 23, 14, 17, 13, 272914, tzinfo=timezone(timedelta(hours=1))))
+        == "2026-12-23T13:17:13.272914Z"
+    )
+    assert pattern.match(timestamp())
+    assert pattern.match(attempts.now())

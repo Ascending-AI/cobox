@@ -19,7 +19,7 @@ from functools import wraps
 
 from cobox.core import daemon_leases, wake
 from cobox.core.db import Database
-from cobox.core.models import parse_timestamp
+from cobox.core.models import parse_timestamp, timestamp
 
 LOGGER = logging.getLogger(__name__)
 
@@ -259,7 +259,7 @@ def summary(reason) -> str:
 
 
 def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return timestamp()
 
 
 def seconds(start: str | None, end: str | None) -> float:

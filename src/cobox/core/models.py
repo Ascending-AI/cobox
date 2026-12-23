@@ -77,7 +77,10 @@ def utc_now() -> datetime:
 
 
 def timestamp(value: datetime | None = None) -> str:
-    return (value or utc_now()).isoformat(timespec="seconds").replace("+00:00", "Z")
+    current = value or utc_now()
+    if current.tzinfo is not None:
+        current = current.astimezone(UTC)
+    return current.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def parse_timestamp(value: str) -> datetime:
