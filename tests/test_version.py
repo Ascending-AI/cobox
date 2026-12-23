@@ -413,6 +413,19 @@ def test_install_invocation_detects_uvx_ephemeral_archive(monkeypatch) -> None:
         == f'uvx --isolated --from "git+https://github.com/Ascending-AI/cobox@{"b" * 40}" cobox'
     )
 
+    # Preserves subdirectory fragment when present in direct_url.json.
+    fake_dist(
+        {
+            "url": "https://github.com/Ascending-AI/cobox",
+            "subdirectory": "packages/cobox",
+            "vcs_info": {"vcs": "git", "requested_revision": "main", "commit_id": "c" * 40},
+        }
+    )
+    assert version.install_invocation() == (
+        'uvx --isolated --from "git+https://github.com/Ascending-AI/cobox@main'
+        '#subdirectory=packages/cobox" cobox'
+    )
+
     # Non-git or missing direct_url falls back to `cobox`.
     fake_dist({"url": "file:///local/cobox", "dir_info": {"editable": True}})
     assert version.install_invocation() == "cobox"

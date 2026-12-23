@@ -1131,6 +1131,7 @@ def test_units_and_launchers_run_cobox_release(tmp_path: Path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("COBOX_CONFIG", raising=False)
 
     data = home / ".local/state/cobox"
     rev = "b" * 40
@@ -1284,6 +1285,7 @@ def test_install_cli_reports_unset_update_repo_and_doctor_next_hint(
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("COBOX_CONFIG", raising=False)
     directory = home / ".config/systemd/user"
     directory.mkdir(parents=True, exist_ok=True)
     box_cfg = replace(config, state_dir=home / ".local/state/cobox", daemon_id="box")
@@ -1341,3 +1343,32 @@ def test_install_cli_reports_unset_update_repo_and_doctor_next_hint(
     lines = capsys.readouterr().out.splitlines()
     assert '[update].mode is "off"' in lines[0]
     assert "editable or noncanonical" not in lines[0]
+
+    # 5. Local file:// Git origin reports editable/noncanonical rather than unset repository.
+    file_origin = {
+        "url": "file:///tmp/local-cobox",
+        "vcs_info": {"vcs": "git", "commit_id": revision},
+    }
+    monkeypatch.setattr(install, "load_config", lambda: box_cfg)
+    monkeypatch.setattr(install, "installation_origin", lambda: file_origin)
+    assert cli.main(["install"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "editable or noncanonical installs have no update timer" in lines[0]
+    assert "[update].repository is unset" not in lines[0]
+
+    # 6. Custom COBOX_CONFIG is preserved in both post-install `next:` hint variants.
+    custom_cfg = tmp_path / "custom config" / "cobox.toml"
+    monkeypatch.setenv("COBOX_CONFIG", str(custom_cfg))
+    monkeypatch.setattr(install, "installation_origin", lambda: origin)
+    monkeypatch.setenv("PATH", f"{Path(sys.prefix) / 'bin'}:{local_bin}:/usr/bin")
+    assert cli.main(["install"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == f"next: cobox doctor --config '{custom_cfg}'"
+
+    monkeypatch.setenv("PATH", f"{Path(sys.prefix) / 'bin'}:/usr/bin")
+    assert cli.main(["install"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == (
+        f"next: ~/.local/bin/cobox doctor --config '{custom_cfg}' "
+        '(add ~/.local/bin to PATH: export PATH="$HOME/.local/bin:$PATH")'
+    )

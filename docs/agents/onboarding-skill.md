@@ -37,7 +37,7 @@ flowchart TD
    cobox install
    ```
    Add `~/.local/bin` to `PATH` (`export PATH="$HOME/.local/bin:$PATH"`) if needed.
-3. Verify host prerequisites and daemon health (`systemd --user`, linger, fork tool, daemon reachability; `storage` is only checked once `[storage]` is configured or an app uses `volumes:` / a custom `adapter:`, and `docker` address pools are only checked once a `runtime: container` app is configured):
+3. Verify host prerequisites and daemon health (`systemd --user`, linger, fork tool, daemon reachability; `storage` is only checked once `[storage]` differs from defaults or an app uses `volumes:` / a custom `adapter:`, and `docker` address pools are only checked once a `runtime: container` app is configured):
    ```sh
    cobox doctor
    cobox status

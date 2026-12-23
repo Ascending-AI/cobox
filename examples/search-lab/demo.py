@@ -548,8 +548,8 @@ def run_walkthrough(
 
         sandbox.run_cobox(["doctor", "--config", str(sandbox.config_path)], check=False)
         print(
-            "\n[note] `[warn]` lines for non-CoW ext4 storage or Docker bridge pools are "
-            "expected in this zero-setup sandbox; Beat 3 runs cleanly without Docker or sudo.",
+            "\n[note] Beat 1 runs in admission-only mode (0 apps configured), and Beat 3 "
+            "runs cleanly on ext4 without Docker or sudo.",
             flush=True,
         )
         sandbox.run_cobox(["status"])

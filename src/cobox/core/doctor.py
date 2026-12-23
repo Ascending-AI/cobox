@@ -965,7 +965,7 @@ def _volumes_in_use(config: Config) -> bool:
             return True
         try:
             doc = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, yaml.YAMLError):
+        except (OSError, UnicodeError, yaml.YAMLError, ValueError):
             return True
         if not isinstance(doc, dict):
             return True
@@ -988,7 +988,7 @@ def _container_apps(config: Config | None) -> list[str]:
             continue
         try:
             doc = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, yaml.YAMLError):
+        except (OSError, UnicodeError, yaml.YAMLError, ValueError):
             continue
         if isinstance(doc, dict) and doc.get("runtime") == "container":
             found.append(app.name or str(doc.get("app") or "default"))

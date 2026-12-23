@@ -5,6 +5,7 @@ import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -19,7 +20,15 @@ from urllib.parse import unquote, urlparse
 import httpx
 
 from cobox.core import release, shell, units
-from cobox.core.config import BUILTIN_FORK_TOOL, Config, config_path, load_config, load_defaults
+from cobox.core.config import (
+    BUILTIN_FORK_TOOL,
+    PRIMARY_CONFIG_REL,
+    Config,
+    config_path,
+    load_config,
+    load_defaults,
+    primary_config_path,
+)
 from cobox.core.db import migrate, reader_floor
 from cobox.core.ownership import lock_identity
 from cobox.core.version import (
@@ -895,6 +904,16 @@ def install(*, allow_incompatible_migration: bool = False) -> list[str]:
     return enabled
 
 
+def _is_github_origin(url: object) -> bool:
+    if not isinstance(url, str):
+        return False
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.netloc != "github.com":
+        return False
+    parts = [part for part in parsed.path.removesuffix(".git").split("/") if part]
+    return len(parts) == 2
+
+
 def no_update_timer_reason(config: Config | None = None) -> str:
     """Explain why a default box daemon install did not enable `cobox-update.timer`."""
     try:
@@ -911,6 +930,7 @@ def no_update_timer_reason(config: Config | None = None) -> str:
         isinstance(origin, dict)
         and not origin.get("subdirectory")
         and origin.get("vcs_info", {}).get("vcs") == "git"
+        and _is_github_origin(origin.get("url"))
         and cfg is not None
         and not cfg.update.repository
     ):
@@ -945,6 +965,15 @@ def doctor_next_after_install(
             return None
     except OSError:
         return None
+    active_cfg = config_path().expanduser()
+    primary_cfg = (
+        (resolved_home / PRIMARY_CONFIG_REL) if home is not None else primary_config_path()
+    )
+    try:
+        is_custom_config = active_cfg.resolve() != primary_cfg.resolve()
+    except OSError:
+        is_custom_config = active_cfg != primary_cfg
+    cfg_flag = f" --config {shlex.quote(str(active_cfg))}" if is_custom_config else ""
     raw_path = os.environ.get("PATH", "") if env_path is None else env_path
     prefix_bin = (Path(sys.prefix) / "bin").resolve()
     filtered: list[str] = []
@@ -961,11 +990,11 @@ def doctor_next_after_install(
     if found is not None:
         try:
             if Path(found).resolve() == launcher.resolve():
-                return "next: cobox doctor"
+                return f"next: cobox doctor{cfg_flag}"
         except OSError:
             pass
     return (
-        "next: ~/.local/bin/cobox doctor "
+        f"next: ~/.local/bin/cobox doctor{cfg_flag} "
         '(add ~/.local/bin to PATH: export PATH="$HOME/.local/bin:$PATH")'
     )
 

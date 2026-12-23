@@ -66,6 +66,9 @@ def install_invocation() -> str:
     ref = vcs.get("requested_revision") or vcs.get("commit_id")
     prefix = "" if url.startswith("git+") else "git+"
     spec = f"{prefix}{url}@{ref}" if isinstance(ref, str) and ref else f"{prefix}{url}"
+    subdirectory = origin.get("subdirectory")
+    if isinstance(subdirectory, str) and subdirectory:
+        spec = f"{spec}#subdirectory={subdirectory}"
     if any(ch in spec for ch in ('"', "\\", "$", "`", "\n", "\r")):
         quoted = shlex.quote(spec)
     else:
