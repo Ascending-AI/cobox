@@ -227,8 +227,9 @@ Install from a shell that finds your toolchain. `cobox install` refuses before a
 effect when the configured `fork_tool` cannot fork with that `PATH` (`git` for the
 built-in `git-worktree` backend, or the configured external executable and its optional
 [`preflight`](fork-contract.md#install-preflight-preflight) check), naming what is
-missing or failed. Rerun `cobox install` after moving a toolchain; `cobox update`
-keeps the recorded `PATH`.
+missing or failed. Rerun `cobox install` after moving a toolchain or after upgrading
+from an earlier release whose recorded unit `PATH` predates ephemeral-path filtering;
+`cobox update` keeps the recorded `PATH`.
 The socket listens at the configured `bind`; the service and GC use the config
 file selected by `COBOX_CONFIG`. Reinstalling keeps the listener open unless its
 configured address changes. `cobox uninstall` stops and removes these units.

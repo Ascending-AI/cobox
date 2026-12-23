@@ -102,6 +102,11 @@ def _has_cachedir_tag(path: Path, resolved: Path | None) -> bool:
         try:
             if not tag.is_file():
                 continue
+            # `uv venv` writes CACHEDIR.TAG beside pyvenv.cfg in durable venvs; do not treat
+            # that tag alone as a cache directory (cobox's own venv and cache roots are still
+            # dropped by their dedicated rules).
+            if (directory / "pyvenv.cfg").is_file():
+                continue
             with tag.open("rb") as handle:
                 if handle.read(len(CACHEDIR_TAG_SIGNATURE)) == CACHEDIR_TAG_SIGNATURE:
                     return True
@@ -110,32 +115,37 @@ def _has_cachedir_tag(path: Path, resolved: Path | None) -> bool:
     return False
 
 
+def _matches_ephemeral_parts(candidate: Path) -> bool:
+    return (
+        any(candidate.is_relative_to(root) for root in SESSION_ROOTS)
+        or any(part.endswith("multishells") for part in candidate.parts)
+        or "node_modules" in candidate.parts
+        or any(HEX_SLOT_RE.fullmatch(part) for part in candidate.parts)
+    )
+
+
 def _is_ephemeral_path(path: Path) -> bool:
-    if any(path.is_relative_to(root) for root in SESSION_ROOTS):
-        return True
-    if any(part.endswith("multishells") for part in path.parts):
-        return True
-    if "node_modules" in path.parts:
-        return True
-    if any(HEX_SLOT_RE.fullmatch(part) for part in path.parts):
+    if _matches_ephemeral_parts(path):
         return True
     resolved: Path | None = None
-    with suppress(OSError):
+    with suppress(OSError, RuntimeError):
         resolved = path.resolve()
+    if resolved is not None and resolved != path and _matches_ephemeral_parts(resolved):
+        return True
     venv = _own_venv_root()
     if venv is not None:
         if path.is_relative_to(venv):
             return True
         if resolved is not None:
-            with suppress(OSError):
+            with suppress(OSError, RuntimeError):
                 if resolved.is_relative_to(venv.resolve()):
                     return True
     for root in _cache_roots():
         if path.is_relative_to(root):
             return True
-        if resolved is not None and root.exists():
-            with suppress(OSError):
-                if resolved.is_relative_to(root.resolve()):
+        if resolved is not None:
+            with suppress(OSError, RuntimeError):
+                if root.exists() and resolved.is_relative_to(root.resolve()):
                     return True
     return _has_cachedir_tag(path, resolved)
 
@@ -165,7 +175,11 @@ def sanitize_unit_path(environment_path: str | None = None) -> tuple[str, list[s
                 if rendered not in dropped:
                     dropped.append(rendered)
                 continue
-            if not path.is_dir():
+            try:
+                is_dir = path.is_dir()
+            except OSError:
+                is_dir = False
+            if not is_dir:
                 continue
         entries.append(rendered)
     dropped = [entry for entry in dropped if entry not in entries]
@@ -951,28 +965,43 @@ def install(*, allow_incompatible_migration: bool = False) -> list[str]:
         search_path, dropped_path = sanitize_unit_path()
     else:
         search_path, dropped_path = unit_path(), []
+    dropped_note = (
+        f"; omitted ephemeral PATH entries: {', '.join(dropped_path)}" if dropped_path else ""
+    )
+    dropped_search = os.pathsep.join(dropped_path) if dropped_path else ""
     if missing := missing_tools(search_path, config):
         if any("/" in item or os.sep in item for item in missing):
             remedy = "check fork_tool in cobox's config or install it at that path"
+        elif dropped_search and any(shutil.which(item, path=dropped_search) for item in missing):
+            remedy = "install each in a durable PATH directory (not a cache or ephemeral path)"
         else:
             remedy = "put the directory of each on PATH"
         raise RuntimeError(
             f"{config.fork_tool} cannot fork from cobox's units: missing {', '.join(missing)} "
-            f"on the PATH they would run with ({search_path}); next: {remedy}, "
+            f"on the PATH they would run with ({search_path}){dropped_note}; next: {remedy}, "
             "then run cobox install again"
         )
     if failure := preflight_fork_tool(search_path, config):
         raise RuntimeError(
             f"{config.fork_tool} preflight failed on the PATH cobox's units would run with "
-            f"({search_path}): {failure}; next: fix the preflight issue or adjust PATH, "
-            "then run cobox install again"
+            f"({search_path}){dropped_note}: {failure}; next: fix the preflight issue or adjust "
+            "PATH, then run cobox install again"
         )
     if missing_pg := missing_postgres_url_tools(search_path, config):
+        if dropped_search and any(shutil.which(item, path=dropped_search) for item in missing_pg):
+            pg_remedy = (
+                "install PostgreSQL client tools in a durable PATH directory "
+                "(not a cache or ephemeral path)"
+            )
+        else:
+            pg_remedy = (
+                "install PostgreSQL client tools (e.g. postgresql-client) or put their directory "
+                "on PATH"
+            )
         raise RuntimeError(
             f"direct PostgreSQL URL transport requires {', '.join(missing_pg)} on the PATH "
-            f"cobox's units would run with ({search_path}); next: install PostgreSQL client "
-            "tools (e.g. postgresql-client) or put their directory on PATH, then run "
-            "cobox install again"
+            f"cobox's units would run with ({search_path}){dropped_note}; next: {pg_remedy}, "
+            "then run cobox install again"
         )
     check_systemd_user()
     built, canonical = _managed_release(config)
