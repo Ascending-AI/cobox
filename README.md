@@ -24,6 +24,7 @@ When several engineers and coding agents share one Linux host without coordinati
 Why common alternatives miss the shared-host case:
 
 - **`docker compose` and bare Git worktrees** assume one developer per machine and do not coordinate ports, share stacks, or throttle parallel builds.
+- **Per-repo dev-stack scripts** manage one repository in isolation and cannot coordinate host-wide CPU/RAM admission, port reservations, cross-repo pressure relief, or cleanup across repositories sharing a box ([why a host daemon](docs/concepts.md#why-a-host-daemon-instead-of-per-repo-scripts)).
 - **Kubernetes / Tilt:** Kubernetes requires running and maintaining a cluster; Tilt drives one developer's inner loop rather than sharing stacks or arbitrating local builds across teammates.
 - **Remote CI** runs isolated batch pipelines instead of keeping running stateful stacks alive for interactive work on a shared host.
 

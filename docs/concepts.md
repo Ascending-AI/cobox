@@ -1,5 +1,18 @@
 # cobox concepts
 
+## Why a host daemon instead of per-repo scripts
+
+Per-repo dev-stack scripts operate at the repository boundary, while the scarce resources and failure modes live at the host boundary. Even an idealized per-repo stack manager cannot solve four host-level problems:
+
+1. **Host-wide admission and cross-repo priority.** CPU load, available RAM and configured store limits (PostgreSQL connections and Qdrant memory) form one host-wide pool. Separate per-repo queues cannot see each other's in-flight builds, test runs or unmaterialized CPU and RAM reservations, so concurrent work across repositories stampedes the host and cannot arbitrate foreground against background priority across repositories.
+2. **Global pressure relief across one memory pool.** Applications do not share each other's running stacks, but their warm stacks share the host's single RAM budget and configured store limits, like an OS page cache holding pages for different programs. Treating deployments as a cache ([ADR 0002](adr/0002-cobox-treats-deployments-as-a-cache.md)) requires one manager that can pause an idle, lease-expired stack from one repository—or move Qdrant collections to cold placement—to free RAM and store connections for incoming work in another, easing memory pressure without deleting data or forcing every repository to tear down warm stacks immediately. Pressure relief never deletes data or frees disk; disk space is reclaimed only by scheduled GC under retention rules or explicit destroy.
+3. **Transactional reservation of host ports.** Loopback ports are a single host-wide namespace. Per-repo port allocators checking only their own state file race across repositories and collide on defaults; reserving an instance's full port set atomically in one ledger while checking live listening sockets before start requires one host authority ([ADR 0019](adr/0019-ports-are-reserved-before-a-start.md)). Shared-store resources are likewise guarded across repositories by resource-level ownership stamps ([ADR 0008](adr/0008-ownership-is-stamped-on-each-resource.md)).
+4. **Continuous host-wide visibility and scheduled garbage collection.** Per-repo cleanup runs only when someone invokes that repository's script, leaving abandoned stacks from idle repositories consuming RAM and disk indefinitely. One resident daemon ([ADR 0003](adr/0003-cobox-runs-as-a-resident-daemon.md)) reconciles across every configured repository continuously, provides one `cobox status` and `cobox ls` view of the host, and runs scheduled GC periodically (daily by default via `cobox-gc.timer`) under [retention rules](reference.md#scheduled-gc), leaving pinned, protected, registered, adopted, legacy and kept-data deployments untouched.
+
+A secondary, non-structural benefit is amortization: capabilities that *could* be implemented per repository—immutable, versioned fixtures with drift checks; crash-safe multi-owner leases; ownership verification before every destructive effect; and orphan unit recovery—are hard concurrency problems. Implementing them once behind a small `cobox.yaml` avoids maintaining N diverging stack managers.
+
+Per-repo scripts fit better on a single-developer machine working on one lightweight repository at a time without cross-repo contention.
+
 ## Packages
 
 cobox runs one daemon with one SQLite ledger and one `cobox` CLI.
