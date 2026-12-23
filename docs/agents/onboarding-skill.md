@@ -14,7 +14,7 @@ Start at the simplest tier that satisfies your repository's needs. Every tier is
 ```mermaid
 flowchart TD
     Q1{"Need cobox to deploy<br/>the app stack?"}
-    Q1 -->|No| T1["Tier 1: Admission-only<br/>cobox init + cobox doctor + cobox run"]
+    Q1 -->|No| T1["Tier 1: Admission-only<br/>cobox init + cobox install + cobox doctor + cobox run"]
     Q1 -->|Yes| Q2{"Need recipe-driven fixtures,<br/>PostgreSQL/Qdrant stores,<br/>or Kubernetes?"}
     Q2 -->|No| T2["Tier 2: Declarative cobox.yaml<br/>processes: or services: + volumes:<br/>Zero adapter code"]
     Q2 -->|Yes| T3["Tier 3: Custom schema-1 adapter<br/>cobox.yaml + adapter script<br/>Volume fixtures or bound stores"]
@@ -32,21 +32,22 @@ flowchart TD
    ```sh
    cobox init
    ```
-2. Verify host prerequisites (`systemd --user`, linger, fork tool, CoW volume storage, Docker bridge address pools):
-   ```sh
-   cobox doctor
-   ```
-3. If `cobox doctor` reports `storage` falling back to `copy` on `ext4` and your apps need large CoW volume fixtures, generate and review the one-time root-assisted Btrfs loopback plan (cobox's daemon never invokes `sudo`):
-   ```sh
-   cobox init --cow-image
-   ```
-4. If running `runtime: container` stacks and `cobox doctor` warns about Docker `/16` bridge pools, configure `/etc/docker/daemon.json` with `/24` `default-address-pools` before running many concurrent stacks.
-5. Install and start the box daemon (`cobox.socket`, `cobox.service`, GC timer):
+2. Install and start the CLI launcher and box daemon (`cobox.socket`, `cobox.service`, GC timer):
    ```sh
    cobox install
+   ```
+   Add `~/.local/bin` to `PATH` (`export PATH="$HOME/.local/bin:$PATH"`) if needed.
+3. Verify host prerequisites and daemon health (`systemd --user`, linger, fork tool, daemon reachability; `storage` is only checked once `[storage]` differs from defaults or an app uses `volumes:` / a custom `adapter:`, and `docker` address pools are only checked once a `runtime: container` app is configured):
+   ```sh
+   cobox doctor
    cobox status
    cobox run --class other -- true
    ```
+4. If your apps need large CoW volume fixtures on `ext4` (and `cobox doctor` reports `storage` falling back to `copy`), generate and review the one-time root-assisted Btrfs loopback plan (cobox's daemon never invokes `sudo`):
+   ```sh
+   cobox init --cow-image
+   ```
+5. If running `runtime: container` stacks and `cobox doctor` warns about Docker `/16` bridge pools, have the box operator configure `/etc/docker/daemon.json` with `/24` `default-address-pools` before running many concurrent stacks.
 
 ## 3. Repository Onboarding Workflow
 

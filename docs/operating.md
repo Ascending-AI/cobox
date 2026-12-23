@@ -72,10 +72,11 @@ then destroys the dead daemon's labeled containers and anchor bridge network aft
 verifying they still carry the dead daemon's `cobox/daemon`, `cobox/deployment`,
 and `cobox/managed-by=cobox` labels.
 
-On boxes with Docker installed or `runtime: container` apps configured, `cobox doctor`
+When a configured app uses `runtime: container`, `cobox doctor`
 checks `/etc/docker/daemon.json` and active bridge subnets and warns with the
-`default-address-pools` configuration snippet if Docker is still on default `/16`
-pools that risk bridge subnet exhaustion across concurrent stacks.
+`default-address-pools` configuration snippet (restarting Docker is operator-only on a
+shared host) if Docker is still on default `/16` pools that risk bridge subnet
+exhaustion across concurrent stacks.
 
 ## Instance names and ports
 
@@ -131,8 +132,9 @@ support keeps today's local checks. See the [app contract](app-contract.md) and
 
 cobox installs and runs job admission (`cobox run`) with zero configured apps.
 Run `cobox init` to inspect host hardware and tools and write a starter
-`config.toml` (`~/.config/cobox/config.toml`), then run `cobox doctor` to verify host prerequisites,
-configuration, CoW volume storage, and daemon health. On stock `ext4` hosts that need
+`config.toml` (`~/.config/cobox/config.toml`), install a pinned release and its user
+services with `cobox install`, then run `cobox doctor` to verify host prerequisites,
+configuration, and daemon health. On stock `ext4` hosts that need
 extent-level CoW volume fixtures, run `cobox init --cow-image` to generate the one-time
 root-assisted loopback Btrfs image and systemd `.mount`/`fstrim` setup script (the cobox
 daemon itself never invokes `sudo`). Adding a top-level `repository` or

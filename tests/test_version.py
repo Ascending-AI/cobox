@@ -371,3 +371,63 @@ def test_auto_restart_requires_active_socket(monkeypatch, tmp_path, capsys):
     assert cli.main(["status", "--json"]) == 0
     assert state["restart"] == 0
     assert "run cobox install to enable the socket" in capsys.readouterr().err
+
+
+def test_install_invocation_detects_uvx_ephemeral_archive(monkeypatch) -> None:
+    # Normal install returns bare `cobox`.
+    monkeypatch.setattr(version.sys, "prefix", "/home/alice/.local/state/cobox/releases/abc/.venv")
+    assert version.install_invocation() == "cobox"
+
+    # Ephemeral uvx archive with requested_revision reproduces `uvx --isolated --from ... cobox`.
+    monkeypatch.setattr(version.sys, "prefix", "/home/alice/.cache/uv/archive-v0/deadbeef")
+
+    def fake_dist(origin: dict | None):
+        raw = None if origin is None else json.dumps(origin)
+        dist = SimpleNamespace(version="0.1.0", read_text=lambda name: raw)
+        monkeypatch.setattr(metadata, "distribution", lambda name: dist)
+
+    fake_dist(
+        {
+            "url": "https://github.com/Ascending-AI/cobox",
+            "vcs_info": {
+                "vcs": "git",
+                "requested_revision": "main",
+                "commit_id": "a" * 40,
+            },
+        }
+    )
+    assert (
+        version.install_invocation()
+        == 'uvx --isolated --from "git+https://github.com/Ascending-AI/cobox@main" cobox'
+    )
+
+    # Falls back to commit_id when requested_revision is absent.
+    fake_dist(
+        {
+            "url": "https://github.com/Ascending-AI/cobox",
+            "vcs_info": {"vcs": "git", "commit_id": "b" * 40},
+        }
+    )
+    assert (
+        version.install_invocation()
+        == f'uvx --isolated --from "git+https://github.com/Ascending-AI/cobox@{"b" * 40}" cobox'
+    )
+
+    # Preserves subdirectory fragment when present in direct_url.json.
+    fake_dist(
+        {
+            "url": "https://github.com/Ascending-AI/cobox",
+            "subdirectory": "packages/cobox",
+            "vcs_info": {"vcs": "git", "requested_revision": "main", "commit_id": "c" * 40},
+        }
+    )
+    assert version.install_invocation() == (
+        'uvx --isolated --from "git+https://github.com/Ascending-AI/cobox@main'
+        '#subdirectory=packages/cobox" cobox'
+    )
+
+    # Non-git or missing direct_url falls back to `cobox`.
+    fake_dist({"url": "file:///local/cobox", "dir_info": {"editable": True}})
+    assert version.install_invocation() == "cobox"
+    fake_dist(None)
+    assert version.install_invocation() == "cobox"

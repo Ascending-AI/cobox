@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -28,6 +29,51 @@ def cli_prog(argv0: str | None = None) -> str:
     """Return the invoked CLI surface name (`cobox`)."""
     del argv0
     return "cobox"
+
+
+def install_invocation() -> str:
+    """Return the CLI prefix for bootstrap `next:` hints.
+
+    Under ephemeral `uvx` execution (`.../archive-v*/...`), `cobox` is not yet
+    installed on PATH, so reproduce the `uvx --isolated --from ... cobox`
+    command from `direct_url.json` when it points to a Git VCS URL. Otherwise
+    return `cli_prog()`.
+    """
+    if not any(part.startswith("archive-v") for part in Path(sys.prefix).parts):
+        return cli_prog()
+    from importlib import metadata
+
+    try:
+        try:
+            dist = metadata.distribution("cobox")
+        except metadata.PackageNotFoundError:
+            dist = _distribution()
+        direct_url = dist.read_text("direct_url.json")
+    except Exception:
+        return cli_prog()
+    if not direct_url:
+        return cli_prog()
+    try:
+        origin = json.loads(direct_url)
+    except ValueError:
+        return cli_prog()
+    if not isinstance(origin, dict):
+        return cli_prog()
+    vcs = origin.get("vcs_info")
+    url = origin.get("url")
+    if not isinstance(vcs, dict) or vcs.get("vcs") != "git" or not isinstance(url, str) or not url:
+        return cli_prog()
+    ref = vcs.get("requested_revision") or vcs.get("commit_id")
+    prefix = "" if url.startswith("git+") else "git+"
+    spec = f"{prefix}{url}@{ref}" if isinstance(ref, str) and ref else f"{prefix}{url}"
+    subdirectory = origin.get("subdirectory")
+    if isinstance(subdirectory, str) and subdirectory:
+        spec = f"{spec}#subdirectory={subdirectory}"
+    if any(ch in spec for ch in ('"', "\\", "$", "`", "\n", "\r")):
+        quoted = shlex.quote(spec)
+    else:
+        quoted = f'"{spec}"'
+    return f"uvx --isolated --from {quoted} {cli_prog()}"
 
 
 def _distribution() -> metadata.Distribution:

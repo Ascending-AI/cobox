@@ -273,10 +273,16 @@ def test_cobox_init_writes_starter_config_and_refuses_overwrite_without_force(
     assert payload["overwritten"] is False
     assert payload["host"]["cpus"] == 8
     assert payload["host"]["derived_ceilings"] == {"load1_max": 12.0, "mem_available_min_gib": 2.0}
-    assert any(f"COBOX_CONFIG={target}" in step for step in payload["next"])
+    assert len(payload["next"]) == 2
+    assert f"COBOX_CONFIG={target}" in payload["next"][0]
+    assert payload["next"][0].endswith("install")
+    assert "doctor" in payload["next"][1]
     assert target.is_file()
     content = target.read_text()
     assert "cobox app add" not in content
+    assert "# [update]" in content
+    assert '# repository = "Ascending-AI/cobox"' in content
+    assert "cobox init --cow-image" in content
     assert tomllib.loads(content) == {}
     loaded = config_mod.load_config(target, create=False)
     assert loaded.has_apps is False
@@ -622,3 +628,235 @@ def test_doctor_and_init_give_actionable_non_systemd_hints(tmp_path, monkeypatch
     assert "systemctl --user status" in by_name2["systemd_user"]["next"]
     assert "loginctl enable-linger" not in by_name2["systemd_user"]["next"]
     assert "loginctl enable-linger" not in by_name2["linger"]["next"]
+
+
+def test_doctor_scopes_docker_and_storage_checks_to_configured_features(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from cobox.core import ownership
+
+    _mock_host(
+        monkeypatch,
+        cpus=8,
+        mem_gib=16,
+        systemd_available=True,
+        linger_state="yes",
+        tools={"git": "/usr/bin/git", "docker": "/usr/bin/docker", "podman": None, "kubectl": None},
+    )
+    monkeypatch.setattr(doctor, "missing_tools", lambda path, cfg: [])
+    monkeypatch.setattr(doctor, "preflight_fork_tool", lambda path, cfg: None)
+    monkeypatch.setattr(
+        doctor,
+        "_check_daemon",
+        lambda cfg, url=None, install_next="cobox install": doctor._check("daemon", "ok", "ok"),
+    )
+    monkeypatch.setattr(ownership, "filesystem_magic", lambda _p: ownership.EXT4_SUPER_MAGIC)
+    monkeypatch.setattr(doctor, "_observed_bridge_prefixes", lambda _bin: [16])
+    monkeypatch.setattr(doctor, "DOCKER_DAEMON_JSON", tmp_path / "missing-daemon.json")
+
+    # 1. Admission-only mode (0 apps, default [storage]): omits `docker`, reports `storage` ok.
+    zero_cfg = tmp_path / "zero.toml"
+    zero_cfg.write_text(f"state_dir = {json.dumps(str(tmp_path / 's0'))}\ndaemon_id = 'z001'\n")
+    report = doctor.run_doctor(zero_cfg)
+    by_name = {c["name"]: c for c in report["checks"]}
+    assert "docker" not in by_name
+    assert by_name["storage"]["status"] == "ok"
+    assert by_name["storage"]["summary"] == "volume fixtures unused (admission-only mode)"
+    assert by_name["storage"]["next"] is None
+    assert by_name["storage"]["details"]["in_use"] is False
+    assert report["status"] == "ok"
+
+    # 2. Host app with declarative processes and no volumes: omits `docker`, reports `storage` ok.
+    host_repo = tmp_path / "host-app"
+    (host_repo / ".git").mkdir(parents=True)
+    (host_repo / "cobox.yaml").write_text(
+        "schema: 1\napp: hostapp\nruntime: host\nprocesses:\n  web:\n    command: [true]\n"
+    )
+    host_cfg = tmp_path / "host.toml"
+    host_cfg.write_text(
+        f"state_dir = {json.dumps(str(tmp_path / 's1'))}\n"
+        'daemon_id = "h001"\n'
+        f"[apps.hostapp]\nrepository = {json.dumps(str(host_repo))}\n"
+    )
+    host_report = doctor.run_doctor(host_cfg)
+    host_checks = {c["name"]: c for c in host_report["checks"]}
+    assert "docker" not in host_checks
+    assert host_checks["storage"]["status"] == "ok"
+    assert (
+        host_checks["storage"]["summary"]
+        == "volume fixtures unused (no configured app declares volumes)"
+    )
+    assert host_checks["storage"]["details"]["in_use"] is False
+
+    # 3. Explicit [storage] override (e.g. driver = "copy") even with 0 apps checks storage & warns.
+    copy_cfg = tmp_path / "copy.toml"
+    copy_cfg.write_text(
+        f"state_dir = {json.dumps(str(tmp_path / 's2'))}\n"
+        'daemon_id = "c001"\n'
+        '[storage]\ndriver = "copy"\n'
+    )
+    copy_report = doctor.run_doctor(copy_cfg)
+    copy_checks = {c["name"]: c for c in copy_report["checks"]}
+    assert "docker" not in copy_checks
+    assert copy_checks["storage"]["status"] == "warn"
+    assert copy_checks["storage"]["next"] == "cobox init --cow-image"
+
+    # 4. Container app with volumes: runs BOTH `docker` (with operator-only caveat) and `storage`.
+    ctr_repo = tmp_path / "ctr-app"
+    (ctr_repo / ".git").mkdir(parents=True)
+    (ctr_repo / "cobox.yaml").write_text(
+        "schema: 1\napp: ctrapp\nruntime: container\n"
+        "volumes:\n  data:\n    mount: /data\n"
+        "services:\n  web:\n    image: alpine:latest\n"
+    )
+    ctr_cfg = tmp_path / "ctr.toml"
+    ctr_cfg.write_text(
+        f"state_dir = {json.dumps(str(tmp_path / 's3'))}\n"
+        'daemon_id = "t001"\n'
+        f"[apps.ctrapp]\nrepository = {json.dumps(str(ctr_repo))}\n"
+    )
+    ctr_report = doctor.run_doctor(ctr_cfg)
+    ctr_checks = {c["name"]: c for c in ctr_report["checks"]}
+    assert "docker" in ctr_checks
+    assert ctr_checks["docker"]["status"] == "warn"
+    assert "(operator only on a shared host)" in ctr_checks["docker"]["next"]
+    assert ctr_checks["storage"]["status"] == "warn"
+
+    # 5. Custom adapter app (volumes unknown until adapter runs) triggers storage check.
+    adapter_repo = tmp_path / "adapter-app"
+    (adapter_repo / ".git").mkdir(parents=True)
+    (adapter_repo / "cobox.yaml").write_text(
+        "schema: 1\napp: adapp\nruntime: host\nadapter: [python3, adapter.py]\n"
+    )
+    adapter_cfg = tmp_path / "adapter.toml"
+    adapter_cfg.write_text(
+        f"state_dir = {json.dumps(str(tmp_path / 's4'))}\n"
+        'daemon_id = "a001"\n'
+        f"[apps.adapp]\nrepository = {json.dumps(str(adapter_repo))}\n"
+    )
+    adapter_checks = {c["name"]: c for c in doctor.run_doctor(adapter_cfg)["checks"]}
+    assert adapter_checks["storage"]["status"] == "warn"
+
+    # 6. Unreadable / malformed cobox.yaml counts as volumes in use.
+    broken_repo = tmp_path / "broken-app"
+    (broken_repo / ".git").mkdir(parents=True)
+    (broken_repo / "cobox.yaml").write_text(":\n  - [bad yaml\n")
+    broken_cfg = tmp_path / "broken-app.toml"
+    broken_cfg.write_text(
+        f"state_dir = {json.dumps(str(tmp_path / 's5'))}\n"
+        'daemon_id = "b001"\n'
+        f"[apps.bad]\nrepository = {json.dumps(str(broken_repo))}\n"
+    )
+    broken_checks = {c["name"]: c for c in doctor.run_doctor(broken_cfg)["checks"]}
+    assert broken_checks["storage"]["status"] == "warn"
+
+
+def test_doctor_systemd_degraded_explains_usability(tmp_path: Path, monkeypatch) -> None:
+    _mock_host(
+        monkeypatch,
+        cpus=4,
+        mem_gib=8,
+        systemd_available=True,
+        systemd_state="degraded",
+        linger_state="yes",
+        tools={"git": "/usr/bin/git", "docker": None, "podman": None, "kubectl": None},
+    )
+    monkeypatch.setattr(doctor, "missing_tools", lambda path, cfg: [])
+    monkeypatch.setattr(doctor, "preflight_fork_tool", lambda path, cfg: None)
+    monkeypatch.setattr(
+        doctor,
+        "_check_daemon",
+        lambda cfg, url=None, install_next="cobox install": doctor._check("daemon", "ok", "ok"),
+    )
+    cfg = tmp_path / "deg.toml"
+    cfg.write_text(f"state_dir = {json.dumps(str(tmp_path / 's'))}\ndaemon_id = 'd001'\n")
+
+    report = doctor.run_doctor(cfg)
+    by_name = {c["name"]: c for c in report["checks"]}
+    assert by_name["systemd_user"]["status"] == "ok"
+    assert by_name["systemd_user"]["next"] is None
+    assert by_name["systemd_user"]["summary"] == (
+        "systemd --user is degraded (usable; a user unit failed, see `systemctl --user --failed`)"
+    )
+
+
+def test_init_and_doctor_use_uvx_invocation_for_bootstrap_hints(
+    tmp_path: Path, monkeypatch
+) -> None:
+    uvx_cmd = 'uvx --isolated --from "git+https://github.com/Ascending-AI/cobox@main" cobox'
+    monkeypatch.setattr(doctor, "install_invocation", lambda: uvx_cmd)
+    _mock_host(
+        monkeypatch,
+        cpus=4,
+        mem_gib=8,
+        systemd_available=True,
+        linger_state="yes",
+        tools={"git": "/usr/bin/git", "docker": None, "podman": None, "kubectl": None},
+    )
+    monkeypatch.setattr(doctor, "missing_tools", lambda path, cfg: [])
+    monkeypatch.setattr(doctor, "preflight_fork_tool", lambda path, cfg: None)
+
+    target = tmp_path / "cfg.toml"
+    result = doctor.init_config(target)
+    assert result["next"][0] == f"COBOX_CONFIG={target} {uvx_cmd} install"
+    assert result["next"][1] == f"cobox doctor --config {target}"
+
+    with pytest.raises(doctor.InitRefused) as err:
+        doctor.init_config(target)
+    assert f"`{uvx_cmd} init --force --config {target}`" in err.value.next_command
+    assert f"`{uvx_cmd} doctor --config {target}`" in err.value.next_command
+
+    # Doctor on missing config and unreachable daemon uses uvx invocation.
+    missing = tmp_path / "missing.toml"
+    monkeypatch.setattr(
+        doctor,
+        "_check_daemon",
+        lambda cfg, url=None, install_next=None: doctor._check(
+            "daemon", "warn", "down", next_step=install_next
+        ),
+    )
+    report = doctor.run_doctor(missing)
+    by_name = {c["name"]: c for c in report["checks"]}
+    assert by_name["config"]["next"] == f"{uvx_cmd} init --config {missing}"
+    assert by_name["daemon"]["next"] == f"COBOX_CONFIG={missing} {uvx_cmd} install"
+
+    # Without systemd --user, single step uses uvx invocation for both doctor and install.
+    _mock_host(
+        monkeypatch,
+        cpus=4,
+        mem_gib=8,
+        systemd_available=False,
+        systemd_state="unavailable",
+        linger_state="unknown",
+        tools={"git": "/usr/bin/git", "docker": None, "podman": None, "kubectl": None},
+    )
+    no_sd = doctor.init_config(tmp_path / "nosd.toml")
+    assert len(no_sd["next"]) == 1
+    assert no_sd["next"][0].startswith(f"{uvx_cmd} doctor ")
+    assert f"`{uvx_cmd} install`" in no_sd["next"][0]
+
+
+def test_html_dashboard_uses_active_jobs_label(tmp_path: Path) -> None:
+    from conftest import copy_template_db
+
+    cfg = _zero_app_config(tmp_path)
+    copy_template_db(cfg.database_path)
+    ledger = Ledger(Database(cfg.database_path), config=cfg)
+    discovery = Discovery(cfg)
+    snapshot = lambda: MachineSnapshot(  # noqa: E731
+        load1=0.5,
+        cores=8,
+        mem_available_bytes=12 * 1024**3,
+        pg_client_backends=None,
+        pg_max_connections=None,
+        stores=(),
+    )
+    jobs = JobManager(ledger, cfg, hooks=DeploymentHooks(ledger), snapshot=snapshot)
+    app = create_app(cfg, ledger, discovery, jobs, start_reconciler=False, start_admission=False)
+
+    with TestClient(app) as client:
+        html = client.get("/").text
+        assert "active jobs:" in html
+        assert "slot-holding jobs" not in html
+        status_json = client.get("/api/status").json()
+        assert "jobs_slot_holding" in status_json

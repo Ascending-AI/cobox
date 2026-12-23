@@ -24,6 +24,7 @@ from cobox.core import ownership, shell
 from cobox.core.config import (
     BUILTIN_FORK_TOOL,
     Config,
+    Storage,
     config_path,
     env_get,
     hardware_ceilings,
@@ -40,14 +41,14 @@ from cobox.core.install import (
     preflight_fork_tool,
     unit_path,
 )
-from cobox.core.version import cli_prog
+from cobox.core.version import cli_prog, install_invocation
 
 SYSTEMD_REACHABLE_STATES = {"running", "degraded", "starting", "initializing", "maintenance"}
 HOST_TOOLS = ("git", "docker", "podman", "kubectl")
 DOCKER_DAEMON_JSON = Path("/etc/docker/daemon.json")
 DOCKER_ADDRESS_POOL_REMEDIATION = (
     'add {"default-address-pools": [{"base": "10.200.0.0/16", "size": 24}]} '
-    "to /etc/docker/daemon.json and restart docker"
+    "to /etc/docker/daemon.json and restart docker (operator only on a shared host)"
 )
 
 
@@ -355,10 +356,17 @@ def render_starter_config(host: dict[str, Any]) -> str:
         '# priority = "foreground"\n'
         "# enabled = true\n"
         "\n"
+        "# Check for cobox updates; set before `cobox install`, or rerun it, to enable the timer:\n"
+        "# [update]\n"
+        '# repository = "Ascending-AI/cobox"\n'
+        '# mode = "check"  # report only; "auto" applies updates\n'
+        "\n"
         "# Zero apps are required for job admission (`cobox run`).\n"
         "# Add applications when ready by adding an [apps.<name>] entry below and restarting:\n"
         "# [apps.myapp]\n"
         '# repository = "/abs/path/to/app"\n'
+        "\n"
+        "# Large volume fixtures on ext4: see `cobox init --cow-image` for [storage].\n"
     )
 
 
@@ -367,7 +375,7 @@ def _config_flag(path: Path | None) -> str:
 
 
 def _install_next(path: Path | None, target: Path, config: Config | None = None) -> str:
-    prog = cli_prog()
+    prog = install_invocation()
     env_var = "COBOX_CONFIG"
     is_custom = path is not None or target.resolve() != primary_config_path().resolve()
     daemon_id: str | None = None
@@ -389,10 +397,11 @@ def _install_next(path: Path | None, target: Path, config: Config | None = None)
 def init_config(path: Path | None = None, *, force: bool = False) -> dict[str, Any]:
     """Inspect the host and write a clean starter config.toml."""
     prog = cli_prog()
+    inv = install_invocation()
     target = (path or config_path()).expanduser()
     flag = _config_flag(path)
     next_overwrite = (
-        f"run `{prog} init --force{flag}` to overwrite, or `{prog} doctor{flag}` to inspect it"
+        f"run `{inv} init --force{flag}` to overwrite, or `{inv} doctor{flag}` to inspect it"
     )
     existed = target.exists() or target.is_symlink()
     if existed and not force:
@@ -429,9 +438,9 @@ def init_config(path: Path | None = None, *, force: bool = False) -> dict[str, A
         if temporary is not None:
             temporary.unlink(missing_ok=True)
     if host["systemd_user"]["available"]:
-        next_steps = [f"{prog} doctor{flag}", _install_next(path, target)]
+        next_steps = [_install_next(path, target), f"{prog} doctor{flag}"]
     else:
-        next_steps = [f"{prog} doctor{flag} (systemd --user is required before `{prog} install`)"]
+        next_steps = [f"{inv} doctor{flag} (systemd --user is required before `{inv} install`)"]
     return {
         "config_path": str(target),
         "overwritten": existed,
@@ -944,6 +953,27 @@ def _check_storage(
     )
 
 
+def _volumes_in_use(config: Config) -> bool:
+    """Return True when `[storage]` is explicitly configured or any app may use volumes."""
+    if config.storage != Storage():
+        return True
+    for app in config.app_entries:
+        if app.repository is None:
+            return True
+        manifest_path = app.repository / "cobox.yaml"
+        if not manifest_path.is_file():
+            return True
+        try:
+            doc = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError, ValueError):
+            return True
+        if not isinstance(doc, dict):
+            return True
+        if doc.get("volumes") or doc.get("adapter"):
+            return True
+    return False
+
+
 def _container_apps(config: Config | None) -> list[str]:
     """Return configured app names whose cobox.yaml declares `runtime: container`."""
     if config is None:
@@ -958,7 +988,7 @@ def _container_apps(config: Config | None) -> list[str]:
             continue
         try:
             doc = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, yaml.YAMLError):
+        except (OSError, UnicodeError, yaml.YAMLError, ValueError):
             continue
         if isinstance(doc, dict) and doc.get("runtime") == "container":
             found.append(app.name or str(doc.get("app") or "default"))
@@ -1198,7 +1228,7 @@ def _check_daemon(
     url: str | None = None,
     install_next: str | None = None,
 ) -> dict[str, Any]:
-    prog = cli_prog()
+    prog = install_invocation()
     effective = config or load_defaults()
     target_url = url or env_get("URL") or f"http://{effective.bind}"
     try:
@@ -1284,7 +1314,7 @@ def run_doctor(path: Path | None = None, *, url: str | None = None) -> dict[str,
             )
         )
 
-    prog = cli_prog()
+    prog = install_invocation()
     loaded: Config | None = None
     if not target.exists():
         loaded = load_defaults()
@@ -1382,11 +1412,17 @@ def run_doctor(path: Path | None = None, *, url: str | None = None) -> dict[str,
         "not found" in linger_detail or "missing" in linger_detail
     )
     if systemd["available"]:
+        systemd_summary = (
+            "systemd --user is degraded "
+            "(usable; a user unit failed, see `systemctl --user --failed`)"
+            if systemd["state"] == "degraded"
+            else f"systemd --user is {systemd['state']}"
+        )
         checks.append(
             _check(
                 "systemd_user",
                 "ok",
-                f"systemd --user is {systemd['state']}",
+                systemd_summary,
                 details=systemd,
             )
         )
@@ -1456,12 +1492,28 @@ def run_doctor(path: Path | None = None, *, url: str | None = None) -> dict[str,
     if loaded is not None:
         checks.append(_check_apps(loaded, target))
         checks.append(_check_kubernetes(loaded, search_path, target))
-        if docker_check := _check_docker_address_pools(loaded, host, search_path):
+        if _container_apps(loaded) and (
+            docker_check := _check_docker_address_pools(loaded, host, search_path)
+        ):
             checks.append(docker_check)
         checks.append(_check_stores(loaded, search_path, target))
-        checks.append(_check_storage(loaded, search_path, target))
-    elif docker_check := _check_docker_address_pools(None, host, search_path):
-        checks.append(docker_check)
+        if _volumes_in_use(loaded):
+            checks.append(_check_storage(loaded, search_path, target))
+        else:
+            storage_summary = (
+                "volume fixtures unused (admission-only mode)"
+                if not loaded.app_entries
+                else "volume fixtures unused (no configured app declares volumes)"
+            )
+            checks.append(
+                _check(
+                    "storage",
+                    "ok",
+                    storage_summary,
+                    next_step=None,
+                    details={"in_use": False, "cow_root": str(loaded.cow_root)},
+                )
+            )
 
     if install_check := _check_stray_installs(search_path):
         checks.append(install_check)

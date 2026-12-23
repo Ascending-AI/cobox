@@ -310,7 +310,7 @@ def _page(
     <div class="metric">cores: {status["cores"]}</div>
     <div class="metric">memory available: {cell(status["mem_available_bytes"])} bytes</div>
     {store_text}
-    <div class="metric">slot-holding jobs: {cell(status["jobs_slot_holding"])}</div>
+    <div class="metric">active jobs: {cell(status["jobs_slot_holding"])}</div>
     <div class="metric">serving jobs: {cell(status["jobs_serving"])}</div>
   </div>
   <p>Admission hold: <code>{cell(held_text)}</code></p>

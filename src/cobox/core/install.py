@@ -5,6 +5,7 @@ import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -19,7 +20,15 @@ from urllib.parse import unquote, urlparse
 import httpx
 
 from cobox.core import release, shell, units
-from cobox.core.config import BUILTIN_FORK_TOOL, Config, config_path, load_config, load_defaults
+from cobox.core.config import (
+    BUILTIN_FORK_TOOL,
+    PRIMARY_CONFIG_REL,
+    Config,
+    config_path,
+    load_config,
+    load_defaults,
+    primary_config_path,
+)
 from cobox.core.db import migrate, reader_floor
 from cobox.core.ownership import lock_identity
 from cobox.core.version import (
@@ -893,6 +902,101 @@ def install(*, allow_incompatible_migration: bool = False) -> list[str]:
     if linger_warning := check_linger():
         print(f"cobox: {linger_warning}", file=sys.stderr)
     return enabled
+
+
+def _is_github_origin(url: object) -> bool:
+    if not isinstance(url, str):
+        return False
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.netloc != "github.com":
+        return False
+    parts = [part for part in parsed.path.removesuffix(".git").split("/") if part]
+    return len(parts) == 2
+
+
+def no_update_timer_reason(config: Config | None = None) -> str:
+    """Explain why a default box daemon install did not enable `cobox-update.timer`."""
+    try:
+        cfg = config if config is not None else load_config()
+    except Exception:
+        cfg = None
+    if cfg is not None and cfg.update.mode == "off":
+        return '[update].mode is "off", so no update timer was installed'
+    try:
+        origin = installation_origin()
+    except RevisionUnavailable:
+        return "editable or noncanonical installs have no update timer"
+    if (
+        isinstance(origin, dict)
+        and not origin.get("subdirectory")
+        and origin.get("vcs_info", {}).get("vcs") == "git"
+        and _is_github_origin(origin.get("url"))
+        and cfg is not None
+        and not cfg.update.repository
+    ):
+        return (
+            "[update].repository is unset, so no update timer was installed "
+            "(set it in config.toml and rerun cobox install to enable updates)"
+        )
+    return "editable or noncanonical installs have no update timer"
+
+
+def doctor_next_after_install(
+    enabled: list[str],
+    *,
+    config: Config | None = None,
+    env_path: str | None = None,
+    home: Path | None = None,
+) -> str | None:
+    """Return the post-install `next:` hint when `~/.local/bin/cobox` was linked."""
+    if not enabled or enabled[0] != "cobox.socket":
+        return None
+    resolved_home = (home or Path.home()).expanduser()
+    launcher = resolved_home / ".local/bin/cobox"
+    if not (launcher.is_symlink() or launcher.exists()):
+        return None
+    try:
+        cfg = config if config is not None else load_config()
+    except Exception:
+        return None
+    expected_target = cfg.state_dir / "cobox"
+    try:
+        if launcher.resolve() != expected_target.resolve():
+            return None
+    except OSError:
+        return None
+    active_cfg = config_path().expanduser()
+    primary_cfg = (
+        (resolved_home / PRIMARY_CONFIG_REL) if home is not None else primary_config_path()
+    )
+    try:
+        is_custom_config = active_cfg.resolve() != primary_cfg.resolve()
+    except OSError:
+        is_custom_config = active_cfg != primary_cfg
+    cfg_flag = f" --config {shlex.quote(str(active_cfg))}" if is_custom_config else ""
+    raw_path = os.environ.get("PATH", "") if env_path is None else env_path
+    prefix_bin = (Path(sys.prefix) / "bin").resolve()
+    filtered: list[str] = []
+    for entry in raw_path.split(os.pathsep):
+        if not entry:
+            continue
+        try:
+            if Path(entry).expanduser().resolve() == prefix_bin:
+                continue
+        except OSError:
+            pass
+        filtered.append(entry)
+    found = shutil.which("cobox", path=os.pathsep.join(filtered)) if filtered else None
+    if found is not None:
+        try:
+            if Path(found).resolve() == launcher.resolve():
+                return f"next: cobox doctor{cfg_flag}"
+        except OSError:
+            pass
+    return (
+        f"next: ~/.local/bin/cobox doctor{cfg_flag} "
+        '(add ~/.local/bin to PATH: export PATH="$HOME/.local/bin:$PATH")'
+    )
 
 
 def uninstall() -> None:
