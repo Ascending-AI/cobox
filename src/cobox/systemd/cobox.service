@@ -1,0 +1,21 @@
+[Unit]
+Description=cobox ledger and job bouncer
+After=default.target
+Requires=cobox.socket
+After=cobox.socket
+
+[Service]
+Type=notify
+NotifyAccess=main
+KillMode=mixed
+TimeoutStopSec=40
+TimeoutStartSec=60
+ExecStart=@PYTHON@ -P -m cobox serve
+Restart=on-failure
+RestartSec=3
+RestartPreventExitStatus=73
+Environment="PATH=@PATH@"
+Environment="COBOX_CONFIG=@CONFIG@"
+
+[Install]
+WantedBy=default.target

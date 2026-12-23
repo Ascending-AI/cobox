@@ -1,0 +1,172 @@
+[project]
+name = "cobox"
+version = "0.1.0"
+description = "Local deployment cache, shared leases, and demand-based job admission for shared Linux hosts"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Ascending AI" }]
+requires-python = ">=3.12"
+keywords = ["development", "deployment", "systemd", "cache", "linux", "agents"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Build Tools",
+]
+dependencies = [
+  "cryptography>=43,<47",
+  "fastapi>=0.115,<1",
+  "httpx>=0.27,<1",
+  "opentelemetry-api>=1.36,<2",
+  "pyyaml>=6.0.3",
+  "uvicorn>=0.30,<1",
+]
+
+[project.urls]
+Homepage = "https://github.com/Ascending-AI/cobox"
+Repository = "https://github.com/Ascending-AI/cobox"
+Issues = "https://github.com/Ascending-AI/cobox/issues"
+Changelog = "https://github.com/Ascending-AI/cobox/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/Ascending-AI/cobox/tree/main/docs"
+
+[project.scripts]
+cobox = "cobox.cli:entrypoint"
+
+[dependency-groups]
+dev = [
+  "import-linter>=2.15",
+  "jsonschema>=4,<5",
+  "opentelemetry-sdk>=1.36,<2",
+  "pytest>=8,<9",
+  "pytest-xdist>=3.8,<4",
+  "ruff>=0.11,<1",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cobox"]
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+  "/.claude",
+  "/.t3",
+  "/.venv",
+  "/.pytest_cache",
+  "/.ruff_cache",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Conformance tests run on their own (`just conformance`) so they never load the unit tests' conftest.
+addopts = "--ignore=tests/conformance"
+markers = ["serial: wall-clock latency assertions run without other unit-test workers"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.importlinter]
+root_package = "cobox"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Core does not depend on Tower, Hangar, or Fixtures"
+type = "forbidden"
+source_modules = ["cobox.core"]
+forbidden_modules = ["cobox.tower", "cobox.hangar", "cobox.fixtures"]
+
+[[tool.importlinter.contracts]]
+name = "Tower does not depend on Hangar or Fixtures"
+type = "forbidden"
+source_modules = ["cobox.tower"]
+forbidden_modules = ["cobox.hangar", "cobox.fixtures"]
+
+[[tool.importlinter.contracts]]
+name = "App contract does not depend on Tower or Fixtures"
+type = "forbidden"
+source_modules = ["cobox.hangar.app"]
+forbidden_modules = ["cobox.tower", "cobox.fixtures"]
+
+[[tool.importlinter.contracts]]
+name = "Fixtures does not depend on Hangar internals"
+type = "forbidden"
+source_modules = ["cobox.fixtures"]
+forbidden_modules = ["cobox.hangar"]
+ignore_imports = [
+    # Generic app contract (enforced above to stay independent of Fixtures and Tower).
+    "cobox.fixtures.** -> cobox.hangar.app",
+    "cobox.fixtures.** -> cobox.hangar.app.**",
+    # Executable worker composition entrypoint (`python -m cobox.fixtures`).
+    "cobox.fixtures.__main__ -> cobox.hangar.hooks",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Fixtures uses only Tower's public API"
+type = "forbidden"
+source_modules = ["cobox.fixtures"]
+forbidden_modules = ["cobox.tower"]
+ignore_imports = ["cobox.fixtures.** -> cobox.tower.api"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Hangar uses only Tower's public API"
+type = "forbidden"
+source_modules = ["cobox.hangar"]
+forbidden_modules = ["cobox.tower"]
+ignore_imports = ["cobox.hangar.** -> cobox.tower.api"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Hangar uses only Fixtures' public API"
+type = "forbidden"
+source_modules = ["cobox.hangar"]
+forbidden_modules = ["cobox.fixtures"]
+ignore_imports = [
+    "cobox.hangar.** -> cobox.fixtures.api",
+    # Compatibility shim for queued workers and callers using the old path.
+    "cobox.hangar.fixtures -> cobox.fixtures.manager",
+    "cobox.hangar.fixtures -> cobox.fixtures.__main__",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Packages do not import the composition layer or old-path shims"
+type = "forbidden"
+source_modules = ["cobox.core", "cobox.tower", "cobox.hangar", "cobox.fixtures"]
+forbidden_modules = [
+    "cobox.api",
+    "cobox.cli",
+    "cobox.daemon",
+    "cobox.retarget",
+    "cobox.reuse",
+    "cobox.restart_test_hook",
+    "cobox.version",
+]
+
+[[tool.importlinter.contracts]]
+name = "Cobox modules do not import the old cobox.hangar.fixtures shim"
+type = "forbidden"
+source_modules = ["cobox.api", "cobox.cli", "cobox.core", "cobox.daemon", "cobox.fixtures", "cobox.tower"]
+forbidden_modules = ["cobox.hangar.fixtures"]
+
+[[tool.importlinter.contracts]]
+name = "Daemon never imports the replay library"
+type = "forbidden"
+source_modules = ["cobox.daemon", "cobox.tower.jobs", "cobox.tower.api"]
+forbidden_modules = ["cobox.tower.replay"]
+
+[[tool.importlinter.contracts]]
+name = "Admission rules have no Cobox dependencies"
+type = "forbidden"
+source_modules = ["cobox.tower.decisions"]
+forbidden_modules = ["cobox.core", "cobox.fixtures", "cobox.hangar", "cobox.tower.jobs", "cobox.tower.qdrant_memory", "cobox.tower.readings", "cobox.tower.shared", "cobox.tower.decision_recording", "cobox.tower.replay"]

@@ -1,0 +1,79 @@
+name: cobox
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Jobs run side by side on separate standard runners. `validate` is the single
+# aggregate check: it passes only when every other job passed.
+jobs:
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv lock --check
+      - run: uv run --locked lint-imports
+      - run: uv run --locked python -m cobox.openapi --check
+      - run: uv run --locked ruff check
+      - run: uv run --locked ruff format --check
+      - run: uv run --locked python scripts/check_conformance_shards.py 2
+      - run: uv run --locked python scripts/check_unit_shards.py 2
+
+  unit:
+    name: unit-${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: >-
+          uv run --locked pytest -n auto --dist=worksteal -m "not serial" --durations=15
+          --unit-shard ${{ matrix.shard }}/${{ strategy.job-total }}
+      - if: matrix.shard == 1
+        run: uv run --locked pytest -m serial
+
+  conformance:
+    name: conformance-${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: >-
+          uv run --locked pytest -n auto --dist=worksteal --confcutdir=tests/conformance
+          --override-ini addopts= --durations=15
+          --conformance-shard ${{ matrix.shard }}/${{ strategy.job-total }} tests/conformance
+
+  validate:
+    if: always()
+    needs: [static, unit, conformance]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          STATIC: ${{ needs.static.result }}
+          UNIT: ${{ needs.unit.result }}
+          CONFORMANCE: ${{ needs.conformance.result }}
+        run: |
+          echo "static=$STATIC unit=$UNIT conformance=$CONFORMANCE"
+          [ "$STATIC" = success ] && [ "$UNIT" = success ] && [ "$CONFORMANCE" = success ]

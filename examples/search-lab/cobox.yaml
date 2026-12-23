@@ -1,0 +1,9 @@
+schema: 1
+app: search-lab
+runtime: host
+adapter: [python3, adapter.py]
+capabilities:
+  - pause
+  - recover
+  - fixtures
+  - selftest

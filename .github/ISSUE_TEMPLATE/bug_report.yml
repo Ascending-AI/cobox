@@ -1,0 +1,54 @@
+name: Bug report
+description: Report broken behavior or a crash in cobox
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report security vulnerabilities privately via [GitHub Security Advisories](https://github.com/Ascending-AI/cobox/security/advisories/new) instead of opening a public issue.
+
+        Never paste raw job logs, credentials, kubeconfigs, or live host secrets into public issues.
+  - type: input
+    id: version
+    attributes:
+      label: CLI version
+      description: Output of `cobox --version` (or the commit SHA if built from source).
+      placeholder: "e.g. 0.1.0 (commit abc1234)"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Host environment
+      description: Linux distribution, kernel version, and `systemd --user` status (`systemctl --user status` or whether running headless/without systemd).
+      placeholder: |
+        - OS: Ubuntu 24.04 (Linux 6.8)
+        - systemd --user: active
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Minimal commands and configuration needed to reproduce the issue.
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs actual behavior
+      description: What you expected to happen and what actually happened (including exit code and redacted error message).
+    validations:
+      required: true
+  - type: checkboxes
+    id: redaction_check
+    attributes:
+      label: Sensitive data check
+      options:
+        - label: I confirmed this report contains no raw job logs, credentials, or host secrets.
+          required: true

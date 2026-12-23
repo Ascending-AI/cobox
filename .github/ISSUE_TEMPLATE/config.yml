@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability report
+    url: https://github.com/Ascending-AI/cobox/security/advisories/new
+    about: Report a security issue privately instead of opening a public issue.

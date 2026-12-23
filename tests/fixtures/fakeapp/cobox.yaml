@@ -1,0 +1,4 @@
+schema: 1
+app: fakeapp
+secrets: local.secrets.env
+adapter: [python3, adapter.py]

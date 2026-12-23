@@ -1,0 +1,31 @@
+{
+  "vectors": {
+    "dense": {
+      "size": 3,
+      "distance": "Cosine",
+      "memory": "cold"
+    }
+  },
+  "sparse_vectors": {},
+  "sharding_method": "custom",
+  "hnsw_config": {
+    "m": 16,
+    "ef_construct": 128
+  },
+  "quantization_config": {
+    "scalar": {
+      "type": "int8",
+      "memory": "pinned"
+    }
+  },
+  "payload": {
+    "memory": "cold"
+  },
+  "payload_indexes": {
+    "tenant_id": "keyword",
+    "people_names": {
+      "type": "text",
+      "phrase_matching": true
+    }
+  }
+}

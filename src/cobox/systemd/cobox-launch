@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+data=$(dirname "$(readlink -f "$0")")
+exec "$data/current/.venv/bin/python" -P -m cobox "$@"

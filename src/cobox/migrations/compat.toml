@@ -1,0 +1,4 @@
+# cobox v0.1.0 initial ledger schema compatibility floor.
+
+[0001]
+minimum_reader_version = 1

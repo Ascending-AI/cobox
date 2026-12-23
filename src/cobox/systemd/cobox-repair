@@ -1,0 +1,96 @@
+#!/bin/sh
+set -eu
+
+fail() {
+    printf '@PROG@: %s\n' "$*" >&2
+    exit 1
+}
+
+if [ "${COBOX_CONFIG+x}${COBOX_URL+x}" ]; then
+    fail 'this shell selects a daemon. Unset COBOX_CONFIG and COBOX_URL and run @PROG@.'
+fi
+
+data=$(dirname "$(readlink -f "$0")")
+cd "$data"
+exec 9>>daemon-update.lock
+flock -n 9 || fail 'an update or restart holds the lock. Retry @PROG@ when it finishes.'
+
+if [ -f one-way-upgrade.json ]; then
+    fail 'the ledger crossed a one-way schema upgrade whose previous release cannot read it. Inspect one-way-upgrade.json and journalctl --user -u @SERVICE@ before restoring the pre-upgrade backup manually.'
+fi
+
+# releases.json uses one field per line. Revision values contain only hex digits.
+revision() {
+    sed -n "s/^  \"$1\": \"\([0-9a-f]\{40\}\)\",\{0,1\}$/\1/p" releases.json
+}
+
+[ -f releases.json ] || fail 'no release record. Run cobox install to create it.'
+confirmed=$(revision confirmed)
+previous=$(revision previous)
+failed=$(revision failed)
+current=$(readlink current) || fail 'no current release link. Inspect releases.json.'
+case "$current" in
+    releases/*) current=${current#releases/} ;;
+    *) fail 'invalid current release link. Inspect releases.json.' ;;
+esac
+case "$current" in
+    *[!0-9a-f]*) fail 'invalid current release link. Inspect releases.json.' ;;
+esac
+[ "${#current}" -eq 40 ] && [ -n "$confirmed" ] ||
+    fail 'invalid release record. Inspect releases.json.'
+
+if [ "$current" = "$confirmed" ]; then
+    target=${previous:-$confirmed}
+    if [ "$target" != "$confirmed" ]; then
+        failed=$confirmed
+        previous=
+    elif [ -z "$failed" ]; then
+        fail 'no previous confirmed release. Inspect journalctl --user -u @SERVICE@.'
+    fi
+elif [ "$current" = "$previous" ]; then
+    # The pointer moved before an earlier repair could record it.
+    target=$current
+    failed=$confirmed
+    previous=
+else
+    # A trial interrupted before confirmation can always go back to confirmed.
+    target=$confirmed
+    failed=$current
+fi
+
+[ ! -L releases ] && [ ! -L "releases/$target" ] &&
+    [ ! -L "releases/$target/release.json" ] &&
+    [ -f "releases/$target/release.json" ] && [ -x "releases/$target/.venv/bin/python" ] ||
+    fail "release $target is incomplete. Inspect releases.json."
+
+temporary=$(mktemp -d .repair-XXXXXX)
+trap 'rm -f "$temporary/current" "$temporary/releases.json" "$temporary/failed"; rmdir "$temporary"' 0
+trap 'exit 1' HUP INT TERM
+# Select the target, then record it only once the daemon has started on it.
+ln -s "releases/$target" "$temporary/current"
+mv -Tf "$temporary/current" current
+# Earlier failed starts must not let systemd's start limit refuse this one.
+systemctl --user reset-failed @SERVICE@ @SOCKET@ 2>/dev/null || true
+systemctl --user start @SOCKET@ 2>/dev/null || true
+if ! systemctl --user restart @SERVICE@; then
+    # Fall back to the last confirmed release, never to an unconfirmed pointer.
+    ln -s "releases/$confirmed" "$temporary/current"
+    mv -Tf "$temporary/current" current
+    systemctl --user reset-failed @SERVICE@ @SOCKET@ 2>/dev/null || true
+    systemctl --user start @SOCKET@ 2>/dev/null || true
+    systemctl --user restart @SERVICE@ 2>/dev/null || true
+    fail "release $target did not start, so current is back on the confirmed release $confirmed. Inspect journalctl --user -u @SERVICE@."
+fi
+{
+    printf '{\n  "confirmed": "%s",\n' "$target"
+    if [ -n "$previous" ]; then
+        printf '  "previous": "%s",\n' "$previous"
+    else
+        printf '  "previous": null,\n'
+    fi
+    printf '  "failed": "%s"\n}\n' "$failed"
+} > "$temporary/releases.json"
+mv -Tf "$temporary/releases.json" releases.json
+printf '%s\n' "$failed" > "$temporary/failed"
+mv -Tf "$temporary/failed" failed-update-revision
+printf 'cobox restarted on %s\n' "$target"

@@ -1,0 +1,212 @@
+# Irreplaceable deployment data excluded from destructive actions.
+protected = []
+# cobox HTTP listener restricted to the local host.
+bind = "127.0.0.1:8770"
+# cobox ledger and job logs in the user's state directory.
+state_dir = "~/.local/state/cobox"
+# Source file for the local Kubernetes context.
+kubeconfig = "~/.kube/config"
+# Local Kubernetes context used by cobox and its workers.
+kube_context = "microk8s"
+# Whether this box runs Kubernetes. Without it, cobox runs only host-runtime apps and never calls kubectl.
+kubernetes = false
+# Keep deployments warm for reuse before pressure relief, without affecting GC.
+# Starting value, not measured.
+gc_grace = "15m"
+# Reclaim host memory, PostgreSQL connections and Qdrant memory.
+pressure_relief = true
+# Keep cobox's admission service updated through its update timer.
+# Defaults to true when [update].repository is set, and false otherwise.
+auto_update = false
+# Fork backend: "git-worktree" (built-in) or an external fork tool executable name or path.
+fork_tool = "git-worktree"
+# Root directory for built-in git-worktree forks; defaults to <state_dir>/forks.
+# forks_dir = "~/.local/state/cobox/forks"
+# Optional legacy fork-stamp filenames (inside a checkout's private git dir) accepted as
+# read fallbacks when cobox-owner.json is absent.
+legacy_fork_stamp_names = []
+
+[storage]
+# Root directory for store-agnostic CoW volume fixtures; defaults to <state_dir>/volumes.
+# cow_root = "~/.local/state/cobox/volumes"
+# Volume storage driver: "auto", "btrfs", "xfs-reflink", "zfs", or "copy".
+driver = "auto"
+# Behavior when cow_root is on a non-CoW filesystem: "warn", "allow", or "refuse".
+fallback = "warn"
+# Maximum byte size allowed for non-CoW copy fallback when fallback = "warn" (1 GiB).
+copy_cap_bytes = 1073741824
+# Pre-delegated ZFS parent dataset required when driver = "zfs".
+# zfs_dataset = "tank/cobox-volumes"
+# Optional local Docker image used by the hardened fallback helper when removing
+# container-created foreign-UID subdirectories inside verified cobox volumes.
+# cleanup_image = "busybox:latest"
+
+[ports]
+# Inclusive lower bound for declarative cobox.yaml shorthand loopback host ports (ADR 0027).
+shorthand_min = 20000
+# Inclusive upper bound for declarative cobox.yaml shorthand loopback host ports (ADR 0027).
+shorthand_max = 29999
+
+[update]
+# GitHub repository ("owner/repo") checked for tested cobox updates.
+# Leaving this unset disables automatic updates.
+# repository = "Ascending-AI/cobox"
+# Update policy: "check" (notify only, default), "auto" (build and switch), or "off".
+mode = "check"
+# Release channel: "stable" (signed GitHub Releases, default) or "main" (green main commits via gh).
+channel = "stable"
+# Days to wait after published_at before auto-applying a non-urgent stable release.
+soak_days = 3
+# Optional minisign Ed25519 public key override(s) for verifying release.json.
+# public_keys = []
+# Optional HTTPS mirror or test base URL serving /releases/latest/download/release.json.
+# url = "https://github.com/Ascending-AI/cobox"
+
+[infra]
+# Shared PostgreSQL Kubernetes namespace. Required for database operations.
+# postgres_namespace = ""
+# kubectl exec resource, such as deployment/postgres. Required for database operations.
+# postgres_target = ""
+# Docker container running the shared PostgreSQL, for a box without Kubernetes. Replaces
+# postgres_namespace and postgres_target.
+# postgres_container = ""
+# Direct PostgreSQL connection URL (TCP or Unix socket) for psql. Replaces
+# postgres_container, postgres_namespace and postgres_target.
+# postgres_url = ""
+# PostgreSQL login role. Required for container/Kubernetes exec; optional when embedded in postgres_url.
+# postgres_user = ""
+# Shared Docker network name for attaching container-runtime stacks to this PostgreSQL store.
+# postgres_network = ""
+# Shared Qdrant URL reported by the app. Required for Qdrant fixture operations.
+# qdrant_url = ""
+# Box-reachable Qdrant HTTP base URL. Required for Qdrant operations and metrics.
+# qdrant_http_url = ""
+# Optional HTTP Host header for a shared ingress.
+# qdrant_host = ""
+# Kubernetes namespace, pod selector and container for Qdrant memory measurements.
+# qdrant_namespace = ""
+# qdrant_pod_label = ""
+# qdrant_container = ""
+# Shared Docker network name for attaching container-runtime stacks to this Qdrant store.
+# qdrant_network = ""
+
+[stores]
+# Named PostgreSQL servers and Qdrants that app entries bind (ADR 0023), for example:
+# [stores.myapp-pg]
+# kind = "postgres"
+# container = "myapp-postgres-1"
+# user = "myapp"
+# network = "myapp-shared-net"
+# Keys are [infra]'s for that kind, without the postgres_ or qdrant_ prefix. default = true
+# makes a store its kind's default, used by rows the single-app form recorded.
+
+[apps]
+# One entry per app, keyed by the app in its cobox.yaml; replaces the top-level repository,
+# secrets_source, fixture_sources and [infra], for example:
+# [apps.myapp]
+# repository = "/abs/path/to/myapp"
+# secrets_source = "/abs/path/to/myapp.env"
+# postgres = "myapp-pg"
+# qdrant = "myapp-qdrant"
+
+[readiness]
+# Admitted start to ready; starting value, not measured.
+ceiling = "2h"
+# Time without a new progress marker, excluding outside waits; starting value, not measured.
+no_progress = "20m"
+
+[retention]
+# Starting value: hold recoverable failures from failed-unleased cleanup.
+supervisor_recovery = "24h"
+# Grace for gone deployment leftovers and expired leases before proven-dead stack takeover.
+reclaim_grace = "1h"
+# Idle deployment data before PR-state cleanup; starting value, not measured.
+dead_idle = "3d"
+# Paused deployment data before deletion; starting value, not measured.
+paused = "30d"
+# Ready fixture-build data for repair; starting value, not measured.
+fixture_build = "24h"
+
+[recording]
+# Retained log head and tail; maintenance can lag one tick and two edge blocks.
+log_max_bytes = 20971520
+# Maximum retained stdout bytes from one diagnose invocation.
+diagnose_max_bytes = 1048576
+# Read-only failure capture runs separately from the failure verdict.
+diagnose_timeout_seconds = 60
+# Step events, logs and diagnose answers after their request closes.
+detail_retention = "30d"
+
+[classes.build]
+# Default priority tier for build jobs ("foreground" or "background").
+priority = "foreground"
+# Enablement lock for build jobs; set false to hold new build jobs queued.
+enabled = true
+
+[classes.ingest]
+# Default priority tier for ingest jobs ("foreground" or "background").
+priority = "foreground"
+# Enablement lock for ingest jobs; set false to hold new ingest jobs queued.
+enabled = true
+
+[classes.eval]
+# Default priority tier for eval jobs ("foreground" or "background").
+priority = "foreground"
+# Enablement lock for eval jobs; set false to hold new eval jobs queued.
+enabled = true
+
+[classes.other]
+# Default priority tier for other jobs ("foreground" or "background").
+priority = "foreground"
+# Enablement lock for other jobs; set false to hold new other jobs queued.
+enabled = true
+
+[ceilings]
+# PostgreSQL connection headroom; starting value, not measured.
+pg_backends_max_fraction = 0.8
+# Host CPU load; derived from logical CPUs (max(4.0, 1.5 * cpus)) when unset.
+# load1_max = 72.0
+# Host memory headroom in GiB; derived from total RAM (12.5% clamped to [0.5, 16.0] GiB) when unset.
+# mem_available_min_gib = 16.0
+# Qdrant memory headroom; starting value, not measured.
+qdrant_memory_max_fraction = 0.8
+# Qdrant memory stall time in percent; starting value, not measured.
+qdrant_memory_pressure_max_percent = 1.0
+# Sustained Qdrant memory pressure in seconds; starting value, not measured.
+qdrant_memory_pressure_window_seconds = 60.0
+
+# daemon_id is inferred as box only at the expanded default state_dir.
+# Isolated daemons must set daemon_id = "s123" in their config.
+# fixture_owner_url = "http://127.0.0.1:8770" borrows explicitly named fixtures.
+
+[readings]
+# Diagnostic sampling only; ceilings and demand admission keep their own inputs.
+interval_seconds = 5.0
+# Maximum sample age; decision evidence and job summaries remain durable.
+retention = "90d"
+# Periodic history between changes to decision inputs or the sampled job set.
+persist_interval_seconds = 300.0
+# Covers periodic history for the retention; changes can shorten it.
+max_rows = 25921
+# Terminal jobs may leave children running before ExecStopPost captures counters.
+final_grace_seconds = 120.0
+
+[improvements]
+# Equal exposure buckets; starting values, not measured.
+opportunities_per_bucket = 20
+# Preceding buckets needed to establish routine variation; starting value.
+baseline_buckets = 7
+# Cause events required in the current bucket; starting value.
+minimum_events = 3
+# Standard deviations above the baseline mean; starting value.
+variation_multiplier = 3.0
+# Minimum variation scale for loss in seconds; starting value.
+loss_floor_seconds = 60.0
+# Starting value: chronic guidance event floor across independent opportunities.
+guardrail_floor_events = 1
+# Explicit inventory of irreplaceable datasets (ADR 0026); empty today because every fixture is rebuildable.
+protected_datasets = []
+# Verified UTC timestamp when the protected_datasets inventory was recorded (ADR 0026).
+protected_datasets_recorded_at = "2026-12-14T00:00:00Z"
+# Optional per-part verified coverage start timestamps (ADR 0026).
+coverage_starts = {}

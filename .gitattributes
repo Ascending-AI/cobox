@@ -1,0 +1,2 @@
+# Applied migration SQL must retain its original bytes.
+src/cobox/migrations/*.sql -text -whitespace

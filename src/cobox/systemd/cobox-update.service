@@ -1,0 +1,9 @@
+[Unit]
+Description=Install a tested cobox revision
+After=cobox.service
+
+[Service]
+Type=oneshot
+ExecStart=@PYTHON@ -P -m cobox update --json
+Environment="PATH=@PATH@"
+TimeoutStartSec=infinity

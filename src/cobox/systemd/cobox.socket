@@ -1,0 +1,10 @@
+[Unit]
+Description=cobox API listener
+
+[Socket]
+ListenStream=@BIND@
+Accept=no
+Service=cobox.service
+
+[Install]
+WantedBy=sockets.target

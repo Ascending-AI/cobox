@@ -1,0 +1,316 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.0)"
+        required: true
+        type: string
+      urgent:
+        description: "Mark release urgent in release.json (bypasses auto-update soak window)"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      urgent: ${{ steps.meta.outputs.urgent }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up uv (pinned, no cache)
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: "0.10.11"
+          enable-cache: false
+
+      - name: Verify tag matches pyproject.toml, main ancestry, and green CI
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_URGENT: ${{ inputs.urgent }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+            URGENT="$INPUT_URGENT"
+          else
+            TAG="$REF_NAME"
+            URGENT="false"
+          fi
+          COMMIT="$(git rev-parse HEAD)"
+          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "error: prerelease or non-stable version '$VERSION' is not eligible for the stable release workflow" >&2
+            exit 1
+          fi
+          if [ "$TAG" != "v${VERSION}" ]; then
+            echo "error: tag '$TAG' does not match pyproject.toml version 'v${VERSION}'" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$COMMIT" origin/main; then
+            echo "error: tagged commit $COMMIT is not an ancestor of origin/main" >&2
+            exit 1
+          fi
+          CI_PASSED="$(gh run list \
+            --repo "$REPOSITORY" \
+            --workflow ci.yml \
+            --commit "$COMMIT" \
+            --event push \
+            --status completed \
+            --json conclusion \
+            --jq 'any(.[]; .conclusion == "success")')"
+          if [ "$CI_PASSED" != "true" ]; then
+            echo "error: no passing push CI run found on main for commit $COMMIT" >&2
+            exit 1
+          fi
+          uv lock --check
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "urgent=$URGENT" >> "$GITHUB_OUTPUT"
+
+      - name: Build wheel and sdist (hash-locked build backend)
+        run: |
+          set -euo pipefail
+          uv build --no-sources --build-constraints .github/build-constraints.txt --require-hashes
+
+      - name: Export hash-locked requirements, constraints, and verify locked smoke venv
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          WHEEL="$(ls dist/cobox-*.whl)"
+          WHEEL_SHA256="$(sha256sum "$WHEEL" | awk '{print $1}')"
+          uv export --locked --no-dev --no-emit-project --format requirements.txt --output-file dist/requirements.txt
+          printf 'cobox==%s \\\n    --hash=sha256:%s\n' "$VERSION" "$WHEEL_SHA256" >> dist/requirements.txt
+          uv export --locked --no-dev --no-emit-project --no-hashes --format requirements.txt --output-file dist/constraints.txt
+          printf 'cobox==%s\n' "$VERSION" >> dist/constraints.txt
+
+          # Smoke-test the built wheel exclusively with hash-locked, wheel-only dependencies.
+          uv venv --relocatable --python '>=3.12' /tmp/cobox-locked-venv
+          UV_LINK_MODE=copy uv pip sync --require-hashes --only-binary :all: --find-links dist \
+            --python /tmp/cobox-locked-venv/bin/python dist/requirements.txt
+          /tmp/cobox-locked-venv/bin/cobox --version
+          /tmp/cobox-locked-venv/bin/cobox --help >/dev/null
+          /tmp/cobox-locked-venv/bin/python -P -c "import cobox.core.config, cobox.core.db, cobox.core.release_signing; cobox.core.config.load_defaults(); assert len(cobox.core.db.MIGRATIONS) >= 1"
+          (cd dist && sha256sum *.whl *.tar.gz requirements.txt constraints.txt > SHA256SUMS)
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-build
+          path: dist/
+          retention-days: 7
+
+  sign:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout tagged release commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+
+      - name: Set up uv (pinned, no cache)
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: "0.10.11"
+          enable-cache: false
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-build
+          path: dist/
+
+      - name: Prepare isolated hash-locked wheel-only signing venv from signed-job uv.lock (no secret in env)
+        run: |
+          set -euo pipefail
+          uv lock --check
+          uv export --locked --no-dev --no-emit-project --format requirements.txt --output-file /tmp/sign-all-deps.txt
+          python3 - <<'PY'
+          from pathlib import Path
+
+          lines = Path("/tmp/sign-all-deps.txt").read_text(encoding="utf-8").splitlines()
+          keep_pkgs = {"cryptography", "cffi", "pycparser"}
+          out: list[str] = []
+          keep = False
+          for line in lines:
+              stripped = line.strip()
+              if not stripped or stripped.startswith("#"):
+                  continue
+              if not line.startswith(" "):
+                  pkg = stripped.split("==", 1)[0].split(";", 1)[0].strip().lower()
+                  keep = pkg in keep_pkgs
+              if keep:
+                  out.append(line)
+          if not any(line.lower().startswith("cryptography==") for line in out):
+              raise SystemExit("error: cryptography missing from locked runtime export")
+          Path("/tmp/signing-requirements.txt").write_text("\n".join(out) + "\n", encoding="utf-8")
+          PY
+          uv venv --python '>=3.12' /tmp/cobox-sign-venv
+          UV_LINK_MODE=copy uv pip sync --require-hashes --only-binary :all: \
+            --python /tmp/cobox-sign-venv/bin/python /tmp/signing-requirements.txt
+
+      - name: Generate and sign release.json inside approved stage
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+          URGENT: ${{ needs.build.outputs.urgent }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          WHEEL="$(ls dist/cobox-*.whl)"
+          URGENT_FLAG=""
+          if [ "$URGENT" = "true" ]; then
+            URGENT_FLAG="--urgent"
+          fi
+          /tmp/cobox-sign-venv/bin/python -P scripts/build_release_manifest.py \
+            --version "$VERSION" \
+            --commit "$COMMIT" \
+            --repository "$REPOSITORY" \
+            --tag "$TAG" \
+            --requirements dist/requirements.txt \
+            --wheel "$WHEEL" \
+            $URGENT_FLAG \
+            --output dist/release.json
+          /tmp/cobox-sign-venv/bin/python -P scripts/sign_release.py \
+            --input dist/release.json \
+            --output dist/release.json.minisig \
+            --trusted-comment "version=${VERSION} commit=${COMMIT}" \
+            --verify-pinned
+          (cd dist && sha256sum *.whl *.tar.gz requirements.txt constraints.txt release.json release.json.minisig > SHA256SUMS)
+
+      - name: Upload signed manifest and checksums
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-signed
+          path: |
+            dist/release.json
+            dist/release.json.minisig
+            dist/SHA256SUMS
+          retention-days: 7
+
+  publish:
+    needs: [build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-build
+          path: dist/
+
+      - name: Download signed manifest and checksums
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-signed
+          path: dist/
+          merge-multiple: false
+
+      - name: Verify checksums before publishing
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/requirements.txt
+            dist/release.json
+            dist/release.json.minisig
+
+      - name: Stage draft GitHub Release (idempotent, with --verify-tag)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$REPOSITORY" --clobber \
+              dist/*.whl \
+              dist/*.tar.gz \
+              dist/requirements.txt \
+              dist/constraints.txt \
+              dist/release.json \
+              dist/release.json.minisig \
+              dist/SHA256SUMS
+          else
+            gh release create "$TAG" \
+              --repo "$REPOSITORY" \
+              --verify-tag \
+              --draft \
+              --title "$TAG" \
+              --generate-notes \
+              dist/*.whl \
+              dist/*.tar.gz \
+              dist/requirements.txt \
+              dist/constraints.txt \
+              dist/release.json \
+              dist/release.json.minisig \
+              dist/SHA256SUMS
+          fi
+
+      - name: Stage PyPI distributions
+        run: |
+          set -euo pipefail
+          mkdir -p pypi-dist
+          cp dist/*.whl dist/*.tar.gz pypi-dist/
+
+      - name: Publish to PyPI via Trusted Publishing (PEP 740 attestations)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pypi-dist/
+          skip-existing: true
+
+      - name: Publish GitHub Release as latest after PyPI succeeds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --repo "$REPOSITORY" --draft=false --latest

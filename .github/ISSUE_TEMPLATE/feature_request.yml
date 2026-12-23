@@ -1,0 +1,27 @@
+name: Feature request
+description: Propose a new capability or workflow improvement for cobox
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or pain point
+      description: What workflow is blocked, slow, or error-prone today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the CLI, API, or daemon behavior you want.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds or other designs you evaluated and why they fell short.
+    validations:
+      required: false

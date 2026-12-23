@@ -1,0 +1,6 @@
+root = true
+
+# Applied migration SQL must retain its original whitespace.
+[src/cobox/migrations/*.sql]
+trim_trailing_whitespace = false
+insert_final_newline = false

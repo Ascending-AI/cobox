@@ -1,0 +1,15 @@
+schema: 1
+app: declarative-starter
+runtime: host
+volumes:
+  data: {}
+processes:
+  web:
+    command: [python3, server.py]
+    env:
+      APP_MODE: dev
+    ports: [http]
+    volumes: [data]
+    ready:
+      http: /healthz
+      port: http

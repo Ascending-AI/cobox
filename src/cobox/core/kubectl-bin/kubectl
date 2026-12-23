@@ -1,0 +1,119 @@
+#!/bin/sh
+# This budget survives forks even when a child needs a fresh directory search.
+case "${COBOX_KUBECTL_HOPS:-0}" in
+    [0-7]) COBOX_KUBECTL_HOPS=$((${COBOX_KUBECTL_HOPS:-0} + 1)) ;;
+    *)
+        echo 'kubectl wrapper hop limit reached; next: fix PATH or run /absolute/path/to/real/kubectl' >&2
+        exit 127 ;;
+esac
+export COBOX_KUBECTL_HOPS
+
+# Builtins, including aliases and Cobra commands, always win over plugins.
+cobox_plugins=yes
+cobox_min_count=1
+case "${1-}" in
+    ''|-*|alpha|annotate|api-resources|api-versions|apply|attach|auth|autoscale|\
+    certificate|cluster-info|completion|config|cordon|cp|debug|delete|describe|diff|\
+    drain|edit|events|exec|explain|expose|get|help|kustomize|label|logs|options|patch|\
+    plugin|port-forward|proxy|replace|rollout|run|scale|set|taint|top|uncordon|\
+    version|wait|__complete|__completeNoDesc)
+        cobox_plugins=no ;;
+    create)
+        cobox_min_count=2
+        # Only create permits plugins beneath a builtin command.
+        case "${2-}" in
+            ''|-*|clusterrole|clusterrolebinding|configmap|cm|cronjob|cj|\
+            deployment|deploy|ingress|ing|job|namespace|ns|poddisruptionbudget|pdb|\
+            priorityclass|pc|quota|resourcequota|role|rolebinding|secret|service|\
+            svc|serviceaccount|sa|token)
+                cobox_plugins=no ;;
+        esac ;;
+esac
+if [ "$cobox_plugins" = yes ]; then
+    cobox_name=kubectl
+    cobox_count=0
+    for cobox_arg do
+        case "$cobox_arg" in -*) break ;; esac
+        # Hyphens inside one argument become underscores in the filename.
+        cobox_piece=$(printf %s "$cobox_arg" | command -p tr - _)
+        cobox_name=$cobox_name-$cobox_piece
+        cobox_count=$((cobox_count + 1))
+    done
+    while [ "$cobox_count" -ge "$cobox_min_count" ]; do
+        if cobox_plugin=$(command -v "$cobox_name"); then
+            case "$cobox_plugin" in
+                */*) ;;
+                *) cobox_plugin=./$cobox_plugin ;;
+            esac
+            while [ "$cobox_count" -gt 0 ]; do
+                shift
+                cobox_count=$((cobox_count - 1))
+            done
+            unset COBOX_KUBECTL_SKIPPED_PATH COBOX_KUBECTL_EXEC_CHAIN
+            exec "$cobox_plugin" "$@"
+        fi
+        cobox_name=${cobox_name%-*}
+        cobox_count=$((cobox_count - 1))
+    done
+fi
+
+# Remember every hop so another copy or an absolute-path shim cannot cycle back.
+cobox_original_path=$PATH
+cobox_remaining_path=$PATH
+# Only execs keep the PID. A credential helper starts a fresh lookup chain.
+case "${COBOX_KUBECTL_EXEC_CHAIN-}" in
+    "$$:"*) COBOX_KUBECTL_SKIPPED_PATH=${COBOX_KUBECTL_EXEC_CHAIN#*:} ;;
+    *) COBOX_KUBECTL_SKIPPED_PATH= ;;
+esac
+COBOX_KUBECTL_SKIPPED_PATH=$COBOX_KUBECTL_SKIPPED_PATH:${0%/*}:
+PATH=
+cobox_separator=
+while :; do
+    cobox_entry=${cobox_remaining_path%%:*}
+    cobox_entry=${cobox_entry:-.}
+    case "$COBOX_KUBECTL_SKIPPED_PATH" in
+        *:"$cobox_entry":*) ;;
+        *)
+            PATH=$PATH$cobox_separator$cobox_entry
+            cobox_separator=:
+            ;;
+    esac
+    case "$cobox_remaining_path" in
+        *:*) cobox_remaining_path=${cobox_remaining_path#*:} ;;
+        *) break ;;
+    esac
+done
+if [ -z "$cobox_separator" ] || ! cobox_kubectl=$(command -v kubectl); then
+    echo 'kubectl is missing from PATH; next: install kubectl or set the job PATH' >&2
+    exit 127
+fi
+# An empty PATH entry can resolve to a bare name. Do not search PATH again.
+case "$cobox_kubectl" in
+    */*) ;;
+    *) cobox_kubectl=./$cobox_kubectl ;;
+esac
+# Include the selected shim's directory if it execs an absolute wrapper path.
+COBOX_KUBECTL_SKIPPED_PATH=$COBOX_KUBECTL_SKIPPED_PATH${cobox_kubectl%/*}:
+COBOX_KUBECTL_EXEC_CHAIN=$$:$COBOX_KUBECTL_SKIPPED_PATH
+export COBOX_KUBECTL_EXEC_CHAIN
+unset COBOX_KUBECTL_SKIPPED_PATH
+PATH=$cobox_original_path
+export PATH
+
+# Match cobox's direct calls: respect explicit flags before the command delimiter.
+case "${KUBECONFIG-}" in
+    ''|*:*) ;;
+    *)
+        cobox_add_pin=yes
+        for cobox_arg do
+            case "$cobox_arg" in
+                --) break ;;
+                --kubeconfig|--kubeconfig=*) cobox_add_pin=no; break ;;
+            esac
+        done
+        if [ "$cobox_add_pin" = yes ]; then
+            set -- "--kubeconfig=$KUBECONFIG" "$@"
+        fi
+        ;;
+esac
+exec "$cobox_kubectl" "$@"

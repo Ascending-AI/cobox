@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily cleanup of obviously dead cobox resources
+
+[Timer]
+OnCalendar=*-*-* 07:00:00 Europe/Amsterdam
+Persistent=true
+
+[Install]
+WantedBy=timers.target

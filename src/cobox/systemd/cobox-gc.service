@@ -1,0 +1,17 @@
+[Unit]
+Description=Collect obviously dead cobox resources
+Wants=cobox.service
+After=cobox.service
+# Up to three attempts per run; after that the unit stays failed until the next timer run.
+StartLimitIntervalSec=15min
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=@PYTHON@ -P -m cobox gc
+Environment="PATH=@PATH@"
+Environment="COBOX_CONFIG=@CONFIG@"
+Environment="COBOX_URL=http://@BIND@"
+# A catch-up run at boot can start before the daemon listens, so a failed run is retried.
+Restart=on-failure
+RestartSec=2min

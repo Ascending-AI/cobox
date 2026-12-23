@@ -1,0 +1,22 @@
+{
+  "window": {"start": "2026-10-01T00:00:00Z", "end": "2026-10-02T00:00:00Z"},
+  "attempts": [
+    {"id":"retry-1","kind":"deploy","owner":"one","target":"same-target","dry_run":0,"received_at":"2026-10-01T01:00:00Z","finished_at":"2026-10-01T01:00:30Z","outcome":"refused","path":"refused","reason_code":"fixture_check_unavailable","reason":"fixture check unavailable","next_command":"cobox check --fixture selected","timing_complete":1,"queue_seconds":0,"cobox_seconds":30,"application_seconds":0,"elapsed_seconds":30,"reason_fallback":0,"next_command_fallback":0,"reason_code_source":"cobox"},
+    {"id":"retry-2","kind":"deploy","owner":"one","target":"same-target","dry_run":0,"received_at":"2026-10-01T01:00:31Z","finished_at":"2026-10-01T01:02:26Z","outcome":"succeeded","path":"share","reason_code":null,"reason":null,"next_command":null,"timing_complete":1,"queue_seconds":10,"cobox_seconds":15,"application_seconds":100,"elapsed_seconds":115,"reason_fallback":0,"next_command_fallback":0,"reason_code_source":null},
+    {"id":"abandoned","kind":"deploy","owner":"one","target":"abandoned","dry_run":0,"received_at":"2026-10-01T02:00:00Z","finished_at":"2026-10-01T02:00:30Z","outcome":"failed","path":"resume","reason_code":"stopped_externally","reason":"external stop","next_command":"cobox events","timing_complete":1,"queue_seconds":4,"cobox_seconds":10,"application_seconds":20,"elapsed_seconds":30,"reason_fallback":0,"next_command_fallback":0,"reason_code_source":"cobox"},
+    {"id":"fresh","kind":"deploy","owner":"two","target":"fresh","dry_run":0,"received_at":"2026-10-01T03:00:00Z","finished_at":"2026-10-01T03:00:30Z","outcome":"succeeded","path":"fresh","reason_code":null,"reason":null,"next_command":null,"timing_complete":1,"queue_seconds":2,"cobox_seconds":10,"application_seconds":20,"elapsed_seconds":30,"reason_fallback":0,"next_command_fallback":0,"reason_code_source":null},
+    {"id":"planning","kind":"deploy","owner":"two","target":"fresh","dry_run":1,"received_at":"2026-10-01T03:01:00Z","finished_at":"2026-10-01T03:01:01Z","outcome":"succeeded","path":"fresh","timing_complete":1,"queue_seconds":0,"cobox_seconds":1,"application_seconds":0,"reason_fallback":0,"next_command_fallback":0,"reason_code_source":null},
+    {"id":"no-reason","kind":"submit_job","owner":"one","target":"job","dry_run":0,"received_at":"2026-10-01T04:00:00Z","finished_at":"2026-10-01T04:00:01Z","outcome":"failed","path":"run","reason_code":"command_exit","reason":" ","next_command":"cobox events","timing_complete":1,"queue_seconds":0,"cobox_seconds":1,"application_seconds":0,"reason_fallback":0,"next_command_fallback":0,"reason_code_source":"cobox"},
+    {"id":"no-next","kind":"submit_job","owner":"one","target":"job","dry_run":0,"received_at":"2026-10-01T04:00:02Z","finished_at":"2026-10-01T04:00:03Z","outcome":"refused","path":"refused","reason_code":null,"reason":"capacity","next_command":"","timing_complete":1,"queue_seconds":0,"cobox_seconds":1,"application_seconds":0,"reason_fallback":0,"next_command_fallback":0,"reason_code_source":null}
+  ],
+  "jobs": [
+    {"id":"queue-before-window","class":"build","created_at":"2026-09-30T23:59:00Z","started_at":"2026-10-01T00:00:10Z","finished_at":"2026-10-01T00:01:00Z"},
+    {"id":"cancelled-queue","class":"eval","created_at":"2026-10-01T01:00:00Z","started_at":null,"finished_at":"2026-10-01T01:00:07Z"},
+    {"id":"still-queued","class":"build","created_at":"2026-10-01T23:59:50Z","started_at":null,"finished_at":null},
+    {"id":"future","class":"other","created_at":"2026-10-02T01:00:00Z","started_at":null,"finished_at":null}
+  ],
+  "candidate": {"cause": "guidance:submit_job:next_command", "goal": "fail_fast", "measure": "unactionable_failures", "value": 4, "attempt_ids": ["no-next"], "attributable": true, "reproducible": true},
+  "baseline": [0, 0, 0, 0, 0, 0, 0],
+  "current": 4,
+  "recording_started_at": "2026-10-01T00:00:00Z"
+}
